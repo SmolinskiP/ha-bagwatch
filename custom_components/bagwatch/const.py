@@ -6,7 +6,7 @@ from homeassistant.const import Platform
 
 DOMAIN = "bagwatch"
 
-PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BUTTON]
+PLATFORMS: list[Platform] = [Platform.SENSOR]
 
 CONF_PORTFOLIO_NAME = "portfolio_name"
 CONF_PROVIDER = "provider"

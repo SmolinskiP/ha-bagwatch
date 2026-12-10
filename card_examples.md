@@ -13,7 +13,6 @@ Entity naming used below follows the integration pattern:
 
 - portfolio sensors: `sensor.<portfolio_slug>_<metric_slug>`
 - position sensors: `sensor.<position_slug>_<metric_slug>`
-- delete buttons: `button.<position_slug>_delete_position`
 
 ## Example 1: Portfolio Hero Cards
 

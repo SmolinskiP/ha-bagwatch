@@ -88,6 +88,7 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
     """Coordinate market data updates and portfolio calculations."""
 
     config_entry: ConfigEntry
+    reload_pending: bool = False
 
     def __init__(
         self,
