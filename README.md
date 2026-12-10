@@ -16,7 +16,7 @@ If you already live inside Home Assistant, Bagwatch lets your portfolio live the
 - **Portfolio-level statistics** - Current value, open cost basis, unrealized P/L, realized P/L, open positions count, transaction count
 - **Per-asset entities** - Each tracked asset gets its own device and sensors inside Home Assistant
 - **Stocks, ETFs, and crypto** - One integration for the assets most people actually care about
-- **Delete Position action** - Remove a tracked asset cleanly from the device view
+- **Position deletion** - Remove a tracked asset and its transactions by deleting its device
 - **Base currency support** - Keep portfolio stats in the currency you actually want to see
 - **Multi-provider setup** - Use Yahoo Finance or Twelve Data as the primary market data provider
 - **Pre- and post-market Yahoo quotes** - When Yahoo Finance is the provider, stock prices keep updating in extended hours, not only during the cash session
@@ -63,7 +63,6 @@ Each tracked asset also gets its own entities, including:
 - realized gain / loss
 - transactions count
 - market state (Yahoo Finance: pre-market, regular, after-hours, closed)
-- delete position action
 
 This makes it easy to build anything from a simple summary card to a full-screen finance dashboard.
 
@@ -236,7 +235,7 @@ This is useful when you want to confirm symbol formats, API keys, or provider re
 ## Notes
 
 - Bagwatch is focused on practical portfolio tracking inside Home Assistant.
-- A tracked asset can be removed using the `Delete Position` action on the asset device.
+- A tracked asset can be removed by deleting its device. **This also permanently deletes all of its transactions.**
 - Yahoo Finance support is experimental and unofficial, so it may break if Yahoo changes its endpoints.
 - When Yahoo Finance is the primary provider, stock quotes use pre-market and after-hours prices whenever Yahoo reports the session as anything other than closed. Daily change is measured against the previous regular close.
 - The current accounting model is intentionally simple and useful: transaction-based, without turning the integration into accounting software.
