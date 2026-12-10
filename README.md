@@ -49,6 +49,8 @@ After setup, Bagwatch creates portfolio-level entities such as:
 - unrealized gain percentage
 - realized gain / loss
 - realized gain percentage
+- daily value change
+- daily change percentage
 - open positions count
 - transactions count
 
@@ -61,6 +63,9 @@ Each tracked asset also gets its own entities, including:
 - open cost basis
 - unrealized gain / loss
 - realized gain / loss
+- daily change (per unit)
+- daily value change (whole position)
+- daily change percentage
 - transactions count
 - market state (Yahoo Finance: pre-market, regular, after-hours, closed)
 - delete position action
@@ -239,6 +244,7 @@ This is useful when you want to confirm symbol formats, API keys, or provider re
 - A tracked asset can be removed using the `Delete Position` action on the asset device.
 - Yahoo Finance support is experimental and unofficial, so it may break if Yahoo changes its endpoints.
 - When Yahoo Finance is the primary provider, stock quotes use pre-market and after-hours prices whenever Yahoo reports the session as anything other than closed. Daily change is measured against the previous regular close.
+- The portfolio's daily value change and percentage only include open positions whose provider reports a previous close. CoinGecko quotes do not include one.
 - The current accounting model is intentionally simple and useful: transaction-based, without turning the integration into accounting software.
 
 ## Star History

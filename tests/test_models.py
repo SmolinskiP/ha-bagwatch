@@ -336,3 +336,135 @@ def test_build_portfolio_snapshot_legacy_holdings_still_work() -> None:
     assert snapshot.market_value_base == Decimal("350")
     assert snapshot.cost_basis_base == Decimal("300")
     assert snapshot.unrealized_gain_base == Decimal("50")
+
+
+def _daily_change_snapshot(closes: dict[str, str | None], sold: tuple[str, ...] = ()):
+    """Build a EUR portfolio of USD positions with the given previous closes."""
+    records = [
+        {
+            "symbol": symbol,
+            "asset_type": "stock",
+            "transaction_type": transaction_type,
+            "quantity": "1000000",
+            "unit_price": "1",
+            "currency": "EUR",
+            "trade_date": "2026-01-10",
+        }
+        for symbol in closes
+        for transaction_type in ("buy", "sell")
+        if transaction_type == "buy" or symbol in sold
+    ]
+    bundles = group_transactions(parse_transactions_data(records))
+    return build_portfolio_snapshot_from_transactions(
+        name="Test",
+        base_currency="EUR",
+        bundles=bundles,
+        quotes={
+            bundle.asset.key: MarketQuote(
+                symbol=bundle.asset.symbol,
+                price=Decimal("1.00000012"),
+                currency="USD",
+                previous_close=Decimal(close) if close is not None else None,
+            )
+            for bundle in bundles
+            for close in [closes[bundle.asset.symbol]]
+        },
+        fx_rates={("EUR", "EUR"): Decimal("1"), ("USD", "EUR"): Decimal("0.5")},
+    )
+
+
+def test_daily_value_change_uses_unrounded_prices() -> None:
+    """Sub-rounding price changes should survive multiplication by quantity."""
+    snapshot = _daily_change_snapshot({"AAA": "1", "BBB": "1.00000032"})
+
+    assert snapshot.positions[0].daily_change_base == Decimal("0.00000006")
+    assert snapshot.positions[0].daily_change_pct == Decimal("0.000012")
+    assert [position.daily_value_change_base for position in snapshot.positions] == [
+        Decimal("0.06"),
+        Decimal("-0.10"),
+    ]
+    assert snapshot.daily_value_change_base == Decimal("-0.04")
+
+
+def test_portfolio_daily_value_change_skips_missing_previous_close() -> None:
+    """Positions without a previous close should be left out of the total."""
+    snapshot = _daily_change_snapshot({"AAA": "1", "BBB": None})
+
+    assert snapshot.positions[1].daily_value_change_base is None
+    assert snapshot.daily_value_change_base == Decimal("0.06")
+    assert _daily_change_snapshot({"AAA": None}).daily_value_change_base is None
+
+
+def test_portfolio_daily_value_change_ignores_closed_positions() -> None:
+    """Closed positions should neither contribute nor hide missing data."""
+    sold = ("AAA",)
+
+    assert _daily_change_snapshot({"AAA": "1"}, sold).daily_value_change_base == 0
+    assert _daily_change_snapshot({"AAA": "1", "BBB": None}, sold).daily_value_change_base is None
+
+
+def test_portfolio_daily_change_pct_is_relative_to_previous_value() -> None:
+    """The percentage should compare against the previous value of the same positions."""
+    closes = {"AAA": "0.8", "BBB": "1.2", "CCC": None, "DDD": "5"}
+    snapshot = _daily_change_snapshot(closes, sold=("DDD",))
+
+    # (2 * 1.00000012 - 2) / 2, excluding CCC (no close) and DDD (sold).
+    assert snapshot.daily_change_pct == Decimal("0.000012")
+
+
+def test_portfolio_daily_change_pct_is_unknown_without_previous_value() -> None:
+    """No usable previous value should yield None instead of dividing by zero."""
+    assert _daily_change_snapshot({"AAA": None}).daily_change_pct is None
+    zero_close = _daily_change_snapshot({"AAA": "0"})
+    assert zero_close.daily_change_pct is None
+    assert zero_close.positions[0].daily_change_pct is None
+    assert _daily_change_snapshot({"AAA": "1"}, sold=("AAA",)).daily_change_pct is None
+
+
+def test_daily_change_for_legacy_holdings() -> None:
+    """Legacy holdings should calculate the same daily change values."""
+    holdings = parse_holdings_text(
+        """
+        [
+          {"symbol": "AAA", "quantity": 10, "average_buy_price": 50, "buy_currency": "USD"},
+          {"symbol": "BBB", "quantity": 10, "average_buy_price": 50, "buy_currency": "USD"}
+        ]
+        """
+    )
+
+    def build(close: Decimal | None):
+        return build_portfolio_snapshot(
+            name="Test",
+            base_currency="EUR",
+            holdings=holdings,
+            quotes={
+                holding.key: MarketQuote(
+                    symbol=holding.symbol,
+                    price=Decimal("110"),
+                    currency="USD",
+                    previous_close=close if holding.symbol == "AAA" else None,
+                )
+                for holding in holdings
+            },
+            fx_rates={("EUR", "EUR"): Decimal("1"), ("USD", "EUR"): Decimal("0.5")},
+        )
+
+    snapshot = build(Decimal("100"))
+    assert [position.daily_change_base for position in snapshot.positions] == [
+        Decimal("5"),
+        None,
+    ]
+    assert [position.daily_change_pct for position in snapshot.positions] == [
+        Decimal("10"),
+        None,
+    ]
+    assert [position.daily_value_change_base for position in snapshot.positions] == [
+        Decimal("50"),
+        None,
+    ]
+    assert snapshot.daily_value_change_base == Decimal("50")
+    assert snapshot.daily_change_pct == Decimal("10")
+
+    snapshot = build(None)
+    assert snapshot.daily_value_change_base is None
+    assert snapshot.daily_change_pct is None
