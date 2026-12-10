@@ -10,6 +10,7 @@ from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, Sen
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -64,6 +65,8 @@ class PositionMetric:
     monetary_unit: str | None = None
 
 
+# Home Assistant warns about MONETARY combined with MEASUREMENT. This is accepted:
+# MONETARY is needed for currency formatting, MEASUREMENT for mean/min/max statistics.
 PORTFOLIO_METRICS: tuple[PortfolioMetric, ...] = (
     PortfolioMetric(
         key="market_value",
@@ -249,6 +252,11 @@ async def async_setup_entry(
         PortfolioSensor(coordinator, entry, metric) for metric in PORTFOLIO_METRICS
     ]
 
+    # Position devices link to the portfolio device, so it has to exist before them.
+    portfolio_device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, **entities[0].device_info
+    )
+
     for asset in coordinator.get_configured_assets():
         for metric in POSITION_METRICS:
             # Market sessions only exist for exchange-traded assets priced by Yahoo.
@@ -262,6 +270,7 @@ async def async_setup_entry(
                     entry,
                     asset.key,
                     metric,
+                    portfolio_device.id,
                 )
             )
 
@@ -383,10 +392,12 @@ class PositionSensor(PortfolioBaseEntity):
         entry: ConfigEntry,
         asset_key: str,
         metric: PositionMetric,
+        portfolio_device_id: str,
     ) -> None:
         """Initialize the position sensor."""
         super().__init__(coordinator, entry)
         self._asset_key = asset_key
+        self._portfolio_device_id = portfolio_device_id
         self._metric = metric
         self._attr_unique_id = f"{entry.entry_id}_{asset_key}_{metric.key}"
         self._attr_icon = metric.icon
@@ -418,13 +429,18 @@ class PositionSensor(PortfolioBaseEntity):
         position = self._position
         display_name = position.asset.display_name if position else self._asset_key
         model = position.asset.asset_type if position else "Position"
-        return DeviceInfo(
+        info = DeviceInfo(
             identifiers={(DOMAIN, f"{self._entry.entry_id}_{self._asset_key}")},
             name=display_name,
             manufacturer="Bagwatch",
             model=model,
-            via_device=(DOMAIN, self._entry.entry_id),
         )
+        # Older Home Assistant versions only know via_device, which newer ones deprecate.
+        if "via_device_id" in DeviceInfo.__optional_keys__:
+            info["via_device_id"] = self._portfolio_device_id
+        else:
+            info["via_device"] = (DOMAIN, self._entry.entry_id)
+        return info
 
     @property
     def native_unit_of_measurement(self) -> str | None:
