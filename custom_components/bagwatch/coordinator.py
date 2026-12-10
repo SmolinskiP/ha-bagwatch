@@ -192,6 +192,8 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
             unrealized_gain_pct=None,
             realized_gain_base=Decimal("0"),
             realized_gain_pct=None,
+            daily_value_change_base=Decimal("0"),
+            daily_change_pct=None,
             open_positions_count=0,
             transaction_count=0,
         )

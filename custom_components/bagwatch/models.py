@@ -433,6 +433,9 @@ class PositionSnapshot:
     realized_gain_base: Decimal
     realized_gain_pct: Decimal | None
     realized_cost_basis_base: Decimal
+    daily_change_base: Decimal | None
+    daily_change_pct: Decimal | None
+    daily_value_change_base: Decimal | None
     total_fees_base: Decimal
     transaction_count: int
     last_trade_date: date
@@ -454,6 +457,8 @@ class PortfolioSnapshot:
     unrealized_gain_pct: Decimal | None
     realized_gain_base: Decimal
     realized_gain_pct: Decimal | None
+    daily_value_change_base: Decimal | None
+    daily_change_pct: Decimal | None
     open_positions_count: int
     transaction_count: int
 
@@ -657,6 +662,9 @@ def build_portfolio_snapshot_from_transactions(
     cost_basis_total = Decimal("0")
     realized_gain_total = Decimal("0")
     realized_cost_total = Decimal("0")
+    daily_value_change_total = Decimal("0")
+    previous_value_total = Decimal("0")
+    has_daily_change = False
 
     for bundle in bundles:
         if bundle.asset.key not in quotes:
@@ -730,6 +738,23 @@ def build_portfolio_snapshot_from_transactions(
             else None
         )
 
+        daily_change_base = (
+            (quote.price - quote.previous_close) * price_to_base_rate
+            if quote.previous_close is not None
+            else None
+        )
+        daily_change_pct = (
+            ((quote.price - quote.previous_close) / quote.previous_close)
+            * Decimal("100")
+            if quote.previous_close not in (None, Decimal("0"))
+            else None
+        )
+        daily_value_change_base = (
+            quantity * daily_change_base
+            if daily_change_base is not None
+            else None
+        )
+
         positions.append(
             PositionSnapshot(
                 asset=bundle.asset,
@@ -745,6 +770,9 @@ def build_portfolio_snapshot_from_transactions(
                 realized_gain_base=realized_gain_base,
                 realized_gain_pct=realized_gain_pct,
                 realized_cost_basis_base=realized_cost_basis_base,
+                daily_change_base=daily_change_base,
+                daily_change_pct=daily_change_pct,
+                daily_value_change_base=daily_value_change_base,
                 total_fees_base=total_fees_base,
                 transaction_count=len(bundle.transactions),
                 last_trade_date=bundle.transactions[-1].trade_date,
@@ -756,6 +784,12 @@ def build_portfolio_snapshot_from_transactions(
         cost_basis_total += open_cost_base
         realized_gain_total += realized_gain_base
         realized_cost_total += realized_cost_basis_base
+        if quantity > 0 and quote.previous_close is not None:
+            daily_value_change_total += daily_value_change_base
+            previous_value_total += (
+                quantity * quote.previous_close * price_to_base_rate
+            )
+            has_daily_change = True
 
     unrealized_gain_total = market_value_total - cost_basis_total
     unrealized_gain_pct_total = (
@@ -768,6 +802,14 @@ def build_portfolio_snapshot_from_transactions(
         if realized_cost_total != 0
         else None
     )
+    daily_change_pct_total = (
+        (daily_value_change_total / previous_value_total) * Decimal("100")
+        if previous_value_total != 0
+        else None
+    )
+    # Unknown, rather than zero, when no open position has a previous close.
+    if not has_daily_change and any(not position.is_closed for position in positions):
+        daily_value_change_total = None
 
     return PortfolioSnapshot(
         name=name,
@@ -780,6 +822,8 @@ def build_portfolio_snapshot_from_transactions(
         unrealized_gain_pct=unrealized_gain_pct_total,
         realized_gain_base=realized_gain_total,
         realized_gain_pct=realized_gain_pct_total,
+        daily_value_change_base=daily_value_change_total,
+        daily_change_pct=daily_change_pct_total,
         open_positions_count=sum(1 for position in positions if position.quantity > 0),
         transaction_count=sum(position.transaction_count for position in positions),
     )
@@ -797,6 +841,9 @@ def build_portfolio_snapshot_from_holdings(
     positions: list[PositionSnapshot] = []
     market_value_total = Decimal("0")
     cost_basis_total = Decimal("0")
+    daily_value_change_total = Decimal("0")
+    previous_value_total = Decimal("0")
+    has_daily_change = False
 
     for holding in holdings:
         if holding.key not in quotes:
@@ -840,6 +887,23 @@ def build_portfolio_snapshot_from_holdings(
         )
         transaction_date = datetime.now(UTC).date()
 
+        daily_change_base = (
+            (quote.price - quote.previous_close) * price_to_base_rate
+            if quote.previous_close is not None
+            else None
+        )
+        daily_change_pct = (
+            ((quote.price - quote.previous_close) / quote.previous_close)
+            * Decimal("100")
+            if quote.previous_close not in (None, Decimal("0"))
+            else None
+        )
+        daily_value_change_base = (
+            holding.quantity * daily_change_base
+            if daily_change_base is not None
+            else None
+        )
+
         positions.append(
             PositionSnapshot(
                 asset=holding.to_asset_config(),
@@ -855,6 +919,9 @@ def build_portfolio_snapshot_from_holdings(
                 realized_gain_base=Decimal("0"),
                 realized_gain_pct=None,
                 realized_cost_basis_base=Decimal("0"),
+                daily_change_base=daily_change_base,
+                daily_change_pct=daily_change_pct,
+                daily_value_change_base=daily_value_change_base,
                 total_fees_base=holding.fees_total,
                 transaction_count=1,
                 last_trade_date=transaction_date,
@@ -864,6 +931,12 @@ def build_portfolio_snapshot_from_holdings(
         )
         market_value_total += market_value_base
         cost_basis_total += cost_basis_base
+        if quote.previous_close is not None:
+            daily_value_change_total += daily_value_change_base
+            previous_value_total += (
+                holding.quantity * quote.previous_close * price_to_base_rate
+            )
+            has_daily_change = True
 
     unrealized_gain_total = market_value_total - cost_basis_total
     unrealized_gain_pct_total = (
@@ -871,6 +944,14 @@ def build_portfolio_snapshot_from_holdings(
         if cost_basis_total != 0
         else None
     )
+    daily_change_pct_total = (
+        (daily_value_change_total / previous_value_total) * Decimal("100")
+        if previous_value_total != 0
+        else None
+    )
+    # Unknown, rather than zero, when no open position has a previous close.
+    if not has_daily_change and any(not position.is_closed for position in positions):
+        daily_value_change_total = None
 
     return PortfolioSnapshot(
         name=name,
@@ -883,6 +964,8 @@ def build_portfolio_snapshot_from_holdings(
         unrealized_gain_pct=unrealized_gain_pct_total,
         realized_gain_base=Decimal("0"),
         realized_gain_pct=None,
+        daily_value_change_base=daily_value_change_total,
+        daily_change_pct=daily_change_pct_total,
         open_positions_count=len(positions),
         transaction_count=len(positions),
     )
