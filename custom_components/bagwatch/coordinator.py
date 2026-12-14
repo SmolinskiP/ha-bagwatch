@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import logging
@@ -19,6 +20,7 @@ from .const import (
     CONF_PORTFOLIO_NAME,
     CONF_PROVIDER,
     CONF_SCAN_INTERVAL,
+    CONF_SYMBOL,
     CRYPTO_PROVIDER_COINGECKO_THEN_PRIMARY,
     DEFAULT_BASE_CURRENCY,
     DEFAULT_CRYPTO_PRICE_PROVIDER,
@@ -27,8 +29,10 @@ from .const import (
     DEFAULT_SCAN_INTERVAL,
     LEGACY_CRYPTO_PROVIDER_COINGECKO_THEN_TWELVE,
     LEGACY_CRYPTO_PROVIDER_TWELVE_ONLY,
+    LEGACY_SUBENTRY_TYPE_POSITION,
     PROVIDER_TWELVE_DATA,
     PROVIDER_YAHOO_FINANCE,
+    SUBENTRY_TYPE_TRANSACTION,
 )
 from .models import (
     AssetConfig,
@@ -54,8 +58,13 @@ from .provider import (
 )
 
 _LOGGER = logging.getLogger(__name__)
-LEGACY_SUBENTRY_TYPE_POSITION = "position"
-SUBENTRY_TYPE_TRANSACTION = "transaction"
+
+
+def position_subentries(entry: ConfigEntry) -> Iterator[tuple[str, str]]:
+    """Yield the asset key and ID of each stored transaction or position."""
+    for subentry in entry.subentries.values():
+        if subentry.subentry_type in (SUBENTRY_TYPE_TRANSACTION, LEGACY_SUBENTRY_TYPE_POSITION):
+            yield str(subentry.data.get(CONF_SYMBOL, "")).strip().upper(), subentry.subentry_id
 
 
 def _subentry_sort_key(subentry: Any) -> tuple[str, str]:

@@ -36,6 +36,9 @@ CONF_CURRENCY = "currency"
 CONF_FX_RATE = "fx_rate"
 CONF_SETTLEMENT_BASE_AMOUNT = "settlement_base_amount"
 
+LEGACY_SUBENTRY_TYPE_POSITION = "position"
+SUBENTRY_TYPE_TRANSACTION = "transaction"
+
 DEFAULT_PORTFOLIO_NAME = "Portfolio"
 DEFAULT_PROVIDER = "yahoo_finance"
 DEFAULT_CRYPTO_PRICE_PROVIDER = "primary_only"

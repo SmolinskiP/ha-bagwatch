@@ -12,7 +12,6 @@ from homeassistant.const import PERCENTAGE
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
     ATTR_AS_OF,
@@ -31,12 +30,11 @@ from .const import (
     ATTR_QUOTE_CURRENCY,
     ATTR_TRANSACTION_COUNT,
     ATTR_VOLUME,
-    DOMAIN,
     MARKET_STATE_OPTIONS,
     PROVIDER_YAHOO_FINANCE,
 )
 from .coordinator import BagwatchCoordinator
-from .models import PositionSnapshot
+from .entity import BagwatchEntity, PositionEntity, portfolio_device_info
 
 
 @dataclass(slots=True, frozen=True)
@@ -244,7 +242,7 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up sensors for a config entry."""
-    coordinator: BagwatchCoordinator = entry.runtime_data
+    coordinator: BagwatchCoordinator = entry.runtime_data.coordinator
     entities: list[SensorEntity] = [
         PortfolioSensor(coordinator, entry, metric) for metric in PORTFOLIO_METRICS
     ]
@@ -268,40 +266,14 @@ async def async_setup_entry(
     async_add_entities(entities)
 
 
-class PortfolioBaseEntity(CoordinatorEntity[BagwatchCoordinator], SensorEntity):
-    """Base entity for bagwatch sensors."""
-
-    _attr_has_entity_name = True
-
-    def __init__(
-        self,
-        coordinator: BagwatchCoordinator,
-        entry: ConfigEntry,
-    ) -> None:
-        """Initialize the sensor."""
-        super().__init__(coordinator)
-        self._entry = entry
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        """Return device metadata for the portfolio."""
-        name = self.coordinator.data.name if self.coordinator.data else self._entry.title
-        return DeviceInfo(
-            identifiers={(DOMAIN, self._entry.entry_id)},
-            name=name,
-            manufacturer="Bagwatch",
-            model="Portfolio",
-        )
-
-    @staticmethod
-    def _round(value: Decimal | None, digits: int = 4) -> float | None:
-        """Round Decimal values for Home Assistant state output."""
-        if value is None:
-            return None
-        return round(float(value), digits)
+def _round(value: Decimal | None, digits: int = 4) -> float | None:
+    """Round Decimal values for Home Assistant state output."""
+    if value is None:
+        return None
+    return round(float(value), digits)
 
 
-class PortfolioSensor(PortfolioBaseEntity):
+class PortfolioSensor(BagwatchEntity, SensorEntity):
     """A portfolio-wide sensor."""
 
     def __init__(
@@ -316,6 +288,11 @@ class PortfolioSensor(PortfolioBaseEntity):
         self._attr_unique_id = f"{entry.entry_id}_portfolio_{metric.key}"
         self._attr_name = metric.name
         self._attr_icon = metric.icon
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        """Return device metadata for the portfolio."""
+        return portfolio_device_info(self._entry, self.coordinator)
 
     @property
     def native_unit_of_measurement(self) -> str | None:
@@ -342,17 +319,17 @@ class PortfolioSensor(PortfolioBaseEntity):
             return None
 
         if self._metric.key == "market_value":
-            return self._round(snapshot.market_value_base)
+            return _round(snapshot.market_value_base)
         if self._metric.key == "cost_basis":
-            return self._round(snapshot.cost_basis_base)
+            return _round(snapshot.cost_basis_base)
         if self._metric.key == "unrealized_gain":
-            return self._round(snapshot.unrealized_gain_base)
+            return _round(snapshot.unrealized_gain_base)
         if self._metric.key == "unrealized_gain_pct":
-            return self._round(snapshot.unrealized_gain_pct, 2)
+            return _round(snapshot.unrealized_gain_pct, 2)
         if self._metric.key == "realized_gain":
-            return self._round(snapshot.realized_gain_base)
+            return _round(snapshot.realized_gain_base)
         if self._metric.key == "realized_gain_pct":
-            return self._round(snapshot.realized_gain_pct, 2)
+            return _round(snapshot.realized_gain_pct, 2)
         if self._metric.key == "positions_count":
             return snapshot.open_positions_count
         if self._metric.key == "transactions_count":
@@ -374,7 +351,7 @@ class PortfolioSensor(PortfolioBaseEntity):
         }
 
 
-class PositionSensor(PortfolioBaseEntity):
+class PositionSensor(PositionEntity, SensorEntity):
     """A sensor for a single tracked asset."""
 
     def __init__(
@@ -385,22 +362,10 @@ class PositionSensor(PortfolioBaseEntity):
         metric: PositionMetric,
     ) -> None:
         """Initialize the position sensor."""
-        super().__init__(coordinator, entry)
-        self._asset_key = asset_key
+        super().__init__(coordinator, entry, asset_key)
         self._metric = metric
         self._attr_unique_id = f"{entry.entry_id}_{asset_key}_{metric.key}"
         self._attr_icon = metric.icon
-
-    @property
-    def _position(self) -> PositionSnapshot | None:
-        """Return the current position snapshot."""
-        if self.coordinator.data is None:
-            return None
-
-        for position in self.coordinator.data.positions:
-            if position.asset.key == self._asset_key:
-                return position
-        return None
 
     @property
     def available(self) -> bool:
@@ -411,20 +376,6 @@ class PositionSensor(PortfolioBaseEntity):
     def name(self) -> str | None:
         """Return the entity name."""
         return self._metric.name
-
-    @property
-    def device_info(self) -> DeviceInfo:
-        """Return device metadata for the position."""
-        position = self._position
-        display_name = position.asset.display_name if position else self._asset_key
-        model = position.asset.asset_type if position else "Position"
-        return DeviceInfo(
-            identifiers={(DOMAIN, f"{self._entry.entry_id}_{self._asset_key}")},
-            name=display_name,
-            manufacturer="Bagwatch",
-            model=model,
-            via_device=(DOMAIN, self._entry.entry_id),
-        )
 
     @property
     def native_unit_of_measurement(self) -> str | None:
@@ -464,29 +415,29 @@ class PositionSensor(PortfolioBaseEntity):
             return None
 
         if self._metric.key == "price":
-            return self._round(position.current_price_base, 6)
+            return _round(position.current_price_base, 6)
         if self._metric.key == "quantity":
-            return self._round(position.quantity, 8)
+            return _round(position.quantity, 8)
         if self._metric.key == "average_cost":
-            return self._round(position.average_cost_base)
+            return _round(position.average_cost_base)
         if self._metric.key == "market_value":
-            return self._round(position.market_value_base)
+            return _round(position.market_value_base)
         if self._metric.key == "cost_basis":
-            return self._round(position.cost_basis_base)
+            return _round(position.cost_basis_base)
         if self._metric.key == "unrealized_gain":
-            return self._round(position.unrealized_gain_base)
+            return _round(position.unrealized_gain_base)
         if self._metric.key == "unrealized_gain_pct":
-            return self._round(position.unrealized_gain_pct, 2)
+            return _round(position.unrealized_gain_pct, 2)
         if self._metric.key == "realized_gain":
-            return self._round(position.realized_gain_base)
+            return _round(position.realized_gain_base)
         if self._metric.key == "realized_gain_pct":
-            return self._round(position.realized_gain_pct, 2)
+            return _round(position.realized_gain_pct, 2)
         if self._metric.key == "transaction_count":
             return position.transaction_count
         if self._metric.key == "daily_change":
             if position.quote.previous_close is None:
                 return None
-            return self._round(
+            return _round(
                 (position.quote.price - position.quote.previous_close)
                 * position.price_to_base_rate,
                 6,
@@ -494,7 +445,7 @@ class PositionSensor(PortfolioBaseEntity):
         if self._metric.key == "daily_change_pct":
             if position.quote.previous_close in (None, Decimal("0")):
                 return None
-            return self._round(
+            return _round(
                 ((position.quote.price - position.quote.previous_close) / position.quote.previous_close)
                 * Decimal("100"),
                 2,
@@ -504,9 +455,9 @@ class PositionSensor(PortfolioBaseEntity):
         if self._metric.key == "market_cap":
             if position.quote.market_cap is None:
                 return None
-            return self._round(position.quote.market_cap * position.price_to_base_rate, 2)
+            return _round(position.quote.market_cap * position.price_to_base_rate, 2)
         if self._metric.key == "dividend_yield":
-            return self._round(position.quote.dividend_yield, 2)
+            return _round(position.quote.dividend_yield, 2)
         if self._metric.key == "market_state":
             # ENUM sensors reject states outside their options list.
             if position.quote.market_state in MARKET_STATE_OPTIONS:
@@ -525,16 +476,16 @@ class PositionSensor(PortfolioBaseEntity):
             ATTR_DATA_SOURCE: position.quote.exchange or "unknown",
             ATTR_BASE_CURRENCY: self.coordinator.data.base_currency if self.coordinator.data else None,
             ATTR_QUOTE_CURRENCY: position.quote.currency,
-            ATTR_NATIVE_PRICE: self._round(position.quote.price, 6),
-            ATTR_PRICE_TO_BASE_RATE: self._round(position.price_to_base_rate, 8),
+            ATTR_NATIVE_PRICE: _round(position.quote.price, 6),
+            ATTR_PRICE_TO_BASE_RATE: _round(position.price_to_base_rate, 8),
             ATTR_IS_FX_ESTIMATE: position.is_fx_estimate,
             ATTR_AS_OF: position.quote.as_of,
-            ATTR_PREVIOUS_CLOSE: self._round(position.quote.previous_close, 6),
+            ATTR_PREVIOUS_CLOSE: _round(position.quote.previous_close, 6),
             ATTR_VOLUME: position.quote.volume,
-            ATTR_MARKET_CAP: self._round(position.quote.market_cap, 2),
-            ATTR_DIVIDEND_YIELD: self._round(position.quote.dividend_yield, 2),
+            ATTR_MARKET_CAP: _round(position.quote.market_cap, 2),
+            ATTR_DIVIDEND_YIELD: _round(position.quote.dividend_yield, 2),
             ATTR_TRANSACTION_COUNT: position.transaction_count,
-            ATTR_AVERAGE_COST_BASE: self._round(position.average_cost_base, 8),
+            ATTR_AVERAGE_COST_BASE: _round(position.average_cost_base, 8),
             ATTR_LAST_TRADE_DATE: position.last_trade_date.isoformat(),
             ATTR_IS_CLOSED: position.is_closed,
             "symbol": position.asset.symbol,

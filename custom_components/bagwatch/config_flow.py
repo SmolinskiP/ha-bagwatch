@@ -59,7 +59,9 @@ from .const import (
     DOMAIN,
     LEGACY_CRYPTO_PROVIDER_COINGECKO_THEN_TWELVE,
     LEGACY_CRYPTO_PROVIDER_TWELVE_ONLY,
+    LEGACY_SUBENTRY_TYPE_POSITION,
     PROVIDER_TWELVE_DATA,
+    SUBENTRY_TYPE_TRANSACTION,
     SUPPORTED_ASSET_TYPES,
     SUPPORTED_CRYPTO_PRICE_PROVIDERS,
     SUPPORTED_PROVIDERS,
@@ -71,9 +73,6 @@ from .models import (
     group_transactions,
     parse_transactions_data,
 )
-
-SUBENTRY_TYPE_TRANSACTION = "transaction"
-LEGACY_SUBENTRY_TYPE_POSITION = "position"
 
 
 def _subentry_sort_key(subentry: Any) -> tuple[str, str]:
