@@ -508,6 +508,8 @@ class YahooFinanceClient:
         self,
         asset: AssetConfig,
         yahoo_symbol: str,
+        *,
+        fallback_currency: str | None = None,
     ) -> MarketQuote:
         """Resolve a Yahoo quote synchronously inside the executor."""
         ticker = self._ticker(yahoo_symbol)
@@ -517,8 +519,8 @@ class YahooFinanceClient:
         asset_type: str | None = None
         as_of: str | None = None
 
-        fast_info = self._safe_mapping(getattr(ticker, "fast_info", None)) or {}
-        info = self._safe_mapping(getattr(ticker, "info", None)) or {}
+        fast_info = self._safe_mapping(getattr(ticker, "fast_info", None))
+        info = self._safe_mapping(getattr(ticker, "info", None))
 
         session_price, session_as_of, market_state = select_yahoo_session_quote(
             info, fast_info
@@ -580,7 +582,14 @@ class YahooFinanceClient:
             )
 
         if currency is None:
-            currency = "USD"
+            try:
+                metadata = self._safe_mapping(ticker.get_history_metadata())
+            except (AttributeError, LookupError, TypeError, ValueError) as err:
+                _LOGGER.debug("Could not read Yahoo Finance metadata for '%s': %s", yahoo_symbol, err)
+                metadata = {}
+            currency = self._normalize_text(metadata.get("currency")) or fallback_currency
+        if currency is None:
+            raise MarketDataError(f"No Yahoo Finance currency returned for symbol '{yahoo_symbol}'")
 
         previous_close = self._first_decimal(
             fast_info.get("regularMarketPreviousClose"),
@@ -643,6 +652,7 @@ class YahooFinanceClient:
                 country=None,
             ),
             yahoo_symbol,
+            fallback_currency=target_currency,
         )
         return quote.price
 
@@ -713,16 +723,22 @@ class YahooFinanceClient:
             return None
         return f"{yahoo_symbol}-USD"
 
-    def _safe_mapping(self, payload: Any) -> dict[str, Any] | None:
-        """Return a dict-like payload if one is available."""
-        if payload is None:
-            return None
+    def _safe_mapping(self, payload: Any) -> dict[str, Any]:
+        """Read Yahoo's lazy mapping one field at a time."""
         if isinstance(payload, dict):
             return payload
-        try:
-            return dict(payload)
-        except (TypeError, ValueError):
-            return None
+
+        keys = getattr(payload, "keys", None)
+        if keys is None:
+            return {}
+
+        values = {}
+        for key in keys():
+            try:
+                values[key] = payload[key]
+            except (LookupError, TypeError, ValueError) as err:
+                _LOGGER.debug("Could not read Yahoo Finance field '%s': %s", key, err)
+        return values
 
     def _first_value(self, *values: Any) -> Any:
         """Return the first usable numeric candidate from a list of values.
