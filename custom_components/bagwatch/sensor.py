@@ -106,6 +106,20 @@ PORTFOLIO_METRICS: tuple[PortfolioMetric, ...] = (
         unit=PERCENTAGE,
     ),
     PortfolioMetric(
+        key="daily_value_change",
+        name="Daily Value Change",
+        icon="mdi:cash-sync",
+        device_class=SensorDeviceClass.MONETARY,
+        state_class=SensorStateClass.MEASUREMENT,
+    ),
+    PortfolioMetric(
+        key="daily_change_pct",
+        name="Daily Change Percentage",
+        icon="mdi:percent-circle-outline",
+        state_class=SensorStateClass.MEASUREMENT,
+        unit=PERCENTAGE,
+    ),
+    PortfolioMetric(
         key="positions_count",
         name="Open Positions Count",
         icon="mdi:format-list-bulleted",
@@ -205,6 +219,14 @@ POSITION_METRICS: tuple[PositionMetric, ...] = (
         icon="mdi:percent-circle-outline",
         state_class=SensorStateClass.MEASUREMENT,
         unit=PERCENTAGE,
+    ),
+    PositionMetric(
+        key="daily_value_change",
+        name="Daily Value Change",
+        icon="mdi:cash-sync",
+        device_class=SensorDeviceClass.MONETARY,
+        state_class=SensorStateClass.MEASUREMENT,
+        monetary_unit="base",
     ),
     PositionMetric(
         key="volume",
@@ -330,6 +352,10 @@ class PortfolioSensor(BagwatchEntity, SensorEntity):
             return _round(snapshot.realized_gain_base)
         if self._metric.key == "realized_gain_pct":
             return _round(snapshot.realized_gain_pct, 2)
+        if self._metric.key == "daily_value_change":
+            return _round(snapshot.daily_value_change_base)
+        if self._metric.key == "daily_change_pct":
+            return _round(snapshot.daily_change_pct, 2)
         if self._metric.key == "positions_count":
             return snapshot.open_positions_count
         if self._metric.key == "transactions_count":
@@ -435,21 +461,11 @@ class PositionSensor(PositionEntity, SensorEntity):
         if self._metric.key == "transaction_count":
             return position.transaction_count
         if self._metric.key == "daily_change":
-            if position.quote.previous_close is None:
-                return None
-            return _round(
-                (position.quote.price - position.quote.previous_close)
-                * position.price_to_base_rate,
-                6,
-            )
+            return _round(position.daily_change_base, 6)
+        if self._metric.key == "daily_value_change":
+            return _round(position.daily_value_change_base)
         if self._metric.key == "daily_change_pct":
-            if position.quote.previous_close in (None, Decimal("0")):
-                return None
-            return _round(
-                ((position.quote.price - position.quote.previous_close) / position.quote.previous_close)
-                * Decimal("100"),
-                2,
-            )
+            return _round(position.daily_change_pct, 2)
         if self._metric.key == "volume":
             return position.quote.volume
         if self._metric.key == "market_cap":

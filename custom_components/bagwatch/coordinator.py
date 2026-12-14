@@ -188,7 +188,7 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
 
         return []
 
-    def _build_empty_snapshot(self) -> PortfolioSnapshot:
+    def _build_empty_snapshot(self, *, market_data_missing: bool = False) -> PortfolioSnapshot:
         """Build an empty portfolio snapshot when no data exists yet."""
         return PortfolioSnapshot(
             name=self._portfolio_name,
@@ -201,6 +201,8 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
             unrealized_gain_pct=None,
             realized_gain_base=Decimal("0"),
             realized_gain_pct=None,
+            daily_value_change_base=None if market_data_missing else Decimal("0"),
+            daily_change_pct=None,
             open_positions_count=0,
             transaction_count=0,
         )
@@ -250,7 +252,7 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
                     _LOGGER.warning(
                         "No valid asset quotes available for the current Bagwatch transaction ledger"
                     )
-                    return self._build_empty_snapshot()
+                    return self._build_empty_snapshot(market_data_missing=True)
                 fx_rates = await self._async_fetch_fx_rates_for_transactions(
                     bundles,
                     quotes,
@@ -272,7 +274,7 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
                     _LOGGER.warning(
                         "No valid asset quotes available for the current Bagwatch legacy holdings"
                     )
-                    return self._build_empty_snapshot()
+                    return self._build_empty_snapshot(market_data_missing=True)
                 fx_rates = await self._async_fetch_fx_rates_for_holdings(
                     legacy_holdings,
                     quotes,
