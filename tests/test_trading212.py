@@ -50,6 +50,8 @@ parse_instrument = T212.parse_instrument
 parse_positions = T212.parse_positions
 position_to_quote = T212.position_to_quote
 quotes_for_assets = T212.quotes_for_assets
+remember_currencies = T212.remember_currencies
+yahoo_listing_matches = T212.yahoo_listing_matches
 
 
 def _asset(
@@ -209,15 +211,38 @@ def test_unheld_symbol_does_not_match() -> None:
     assert match_position(_asset("MSFT.US"), positions) is None
 
 
-def test_inferred_lse_currency_without_instruments() -> None:
-    """LSE tickers should still become GBX/GBP when metadata is missing."""
+def test_unknown_currency_is_not_guessed() -> None:
+    """A portfolio row without a currency must not be labeled USD or GBX."""
     positions = parse_positions(
         [{"ticker": "VUSA_LSE_EQ", "quantity": 1, "currentPrice": 9240}]
     )
-    assert positions[0].currency == "GBX"
-    quote = position_to_quote(positions[0])
-    assert quote.currency == "GBP"
-    assert quote.price == Decimal("92.40")
+    assert positions[0].currency is None
+    assert position_to_quote(positions[0]) is None
+    assert quotes_for_assets([_asset("VUSA.L")], positions) == {}
+
+
+def test_last_confirmed_currency_is_reused() -> None:
+    """After metadata has confirmed DKK once, a later row without it keeps DKK."""
+    known: dict[str, str] = {}
+    confirmed = remember_currencies(
+        parse_positions(
+            [{"ticker": "NOVO_B_CO_EQ", "currentPrice": 350}],
+            [parse_instrument({"ticker": "NOVO_B_CO_EQ", "currencyCode": "DKK"})],
+        ),
+        known,
+    )
+    assert confirmed[0].currency == "DKK"
+    assert known["NOVO_B_CO_EQ"] == "DKK"
+
+    again = remember_currencies(
+        parse_positions([{"ticker": "NOVO_B_CO_EQ", "currentPrice": 360}]),
+        known,
+    )
+    assert again[0].currency == "DKK"
+    quote = position_to_quote(again[0])
+    assert quote is not None
+    assert quote.currency == "DKK"
+    assert quote.price == Decimal("360")
 
 
 def test_suffix_disambiguates_dual_listing() -> None:
@@ -268,13 +293,24 @@ def test_explicit_ticker_helper() -> None:
     assert explicit_trading212_ticker("AAPL") is None
 
 
-def _held(*tickers: str, short_names: bool = False) -> list:
+def _held(*tickers: str, short_names: bool = False, currency: str | None = "USD") -> list:
     """Positions for the given tickers, optionally with metadata short names."""
-    payload = [{"ticker": ticker, "quantity": 1, "currentPrice": 10} for ticker in tickers]
+    payload = []
+    for ticker in tickers:
+        row: dict[str, object] = {"ticker": ticker, "quantity": 1, "currentPrice": 10}
+        if currency is not None:
+            row["currency"] = currency
+        payload.append(row)
     instruments = None
     if short_names:
         instruments = [
-            parse_instrument({"ticker": ticker, "shortName": ticker.split("_", 1)[0]})
+            parse_instrument(
+                {
+                    "ticker": ticker,
+                    "shortName": ticker.split("_", 1)[0],
+                    **({"currencyCode": currency} if currency else {}),
+                }
+            )
             for ticker in tickers
         ]
     return parse_positions(payload, instruments)
@@ -301,12 +337,12 @@ def test_share_class_dot_is_not_an_exchange_suffix() -> None:
 
 def test_london_letter_is_lowercase_only() -> None:
     """BPl_EQ is BP on London; it is not a ticker for the symbol BPL."""
-    positions = _held("BPl_EQ")
+    positions = _held("BPl_EQ", currency=None)
     assert match_position(_asset("BPL"), positions) is None
     for symbol in ("BP", "BP.L", "BP.UK"):
         matched = match_position(_asset(symbol), positions)
         assert matched is not None and matched.ticker == "BPl_EQ"
-    assert positions[0].currency == "GBX"
+    assert positions[0].currency is None
 
 
 def test_london_suffix_picks_london_listing() -> None:
@@ -435,3 +471,32 @@ def test_european_suffix_cannot_pick_between_listings() -> None:
 def test_preferred_share_suffix_is_not_an_exchange() -> None:
     """BAC.PR is a preferred share, not the common stock on an exchange PR."""
     assert match_position(_asset("BAC.PR"), _held("BAC_US_EQ")) is None
+
+
+def test_single_listing_must_match_the_exchange_suffix() -> None:
+    """BP.L must not be priced from the only held listing when that listing is US."""
+    positions = _held("BP_US_EQ")
+    assert match_position(_asset("BP.L"), positions) is None
+    assert match_position(_asset("BP.US"), positions).ticker == "BP_US_EQ"
+    assert match_position(_asset("BP"), positions).ticker == "BP_US_EQ"
+
+
+def test_crypto_is_not_matched_to_a_stock_ticker() -> None:
+    """A coin is not priced from an equity that happens to share its symbol."""
+    positions = _held("LINK_US_EQ")
+    assert match_position(_asset("LINK", asset_type="crypto"), positions) is None
+    explicit = match_position(
+        _asset("LINK", asset_type="crypto", provider_symbol="t212:LINK_US_EQ"),
+        positions,
+    )
+    assert explicit is not None and explicit.ticker == "LINK_US_EQ"
+
+
+def test_day_stats_require_the_same_listing() -> None:
+    """Same currency is not enough when Yahoo may be quoting another exchange."""
+    german = _held("ASML_DE_EQ", currency="EUR")[0]
+    assert yahoo_listing_matches(_asset("ASML.DE"), german.ticker)
+    assert not yahoo_listing_matches(_asset("ASML"), german.ticker)
+    assert not yahoo_listing_matches(_asset("ASML.AS"), german.ticker)
+    assert yahoo_listing_matches(_asset("ASML", provider_symbol="yf:ASML.DE"), german.ticker)
+    assert not yahoo_listing_matches(_asset("ENI.MI"), _held("ENIm_EQ")[0].ticker)

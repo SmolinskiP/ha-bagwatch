@@ -137,7 +137,6 @@ def parse_position(
         _text(nested.get("currency") or nested.get("currencyCode"))
         or _text(raw.get("currency") or raw.get("currencyCode"))
         or _text(meta.get("currency"))
-        or _inferred_currency(ticker)
     )
     name = _text(nested.get("name") or raw.get("name") or meta.get("name"))
     short_name = _text(
@@ -185,6 +184,32 @@ def parse_positions(
     return positions
 
 
+def remember_currencies(
+    positions: list[Trading212Position],
+    known: dict[str, str],
+) -> list[Trading212Position]:
+    """Fill a missing currency from the last confirmed value for that ticker.
+
+    A currency that arrived on the position or from instrument metadata is
+    remembered. Nothing is inferred from the ticker: a wrong currency would
+    price the position in the wrong unit. Positions that still have no
+    currency are left without one so the caller can use another provider.
+    """
+    resolved: list[Trading212Position] = []
+    for position in positions:
+        ticker = position.ticker.upper()
+        if position.currency:
+            known[ticker] = position.currency
+            resolved.append(position)
+            continue
+        remembered = known.get(ticker)
+        if remembered:
+            resolved.append(replace(position, currency=remembered))
+            continue
+        resolved.append(position)
+    return resolved
+
+
 def match_position(
     asset: AssetConfig,
     positions: list[Trading212Position],
@@ -198,6 +223,11 @@ def match_position(
     explicit = explicit_trading212_ticker(asset.provider_symbol)
     if explicit:
         return by_ticker.get(explicit.upper())
+
+    # A stock can share a ticker with a coin. Crypto is priced by Yahoo or
+    # CoinGecko, not by whichever equity happens to have the same symbol.
+    if asset.asset_type == "crypto":
+        return None
 
     symbol = asset.symbol.strip()
     if not symbol:
@@ -216,26 +246,32 @@ def match_position(
 
     if not candidates:
         return None
-    if len(candidates) == 1:
-        return candidates[0]
 
-    # Several listings of the same symbol are held: only an exchange suffix that
-    # picks exactly one of them is trusted. Anything else is left unpriced here.
-    if suffix:
+    # An exchange suffix has to agree with the held listing even when it is
+    # the only one. BP.L must not take the price of BP_US_EQ.
+    if suffix and _suffix_is_verifiable(suffix):
         hinted = [
             position
             for position in candidates
             if _ticker_matches_suffix(position.ticker, suffix)
         ]
-        if len(hinted) == 1:
-            return hinted[0]
+        return hinted[0] if len(hinted) == 1 else None
+
+    if len(candidates) == 1:
+        return candidates[0]
 
     return None
 
 
-def position_to_quote(position: Trading212Position) -> MarketQuote:
-    """Convert a held position into a Bagwatch market quote."""
-    currency, minor_unit_scale = major_currency(position.currency or "USD")
+def position_to_quote(position: Trading212Position) -> MarketQuote | None:
+    """Convert a held position into a Bagwatch market quote.
+
+    Returns None when the currency was neither reported nor previously
+    confirmed. Guessing one would label a price in the wrong unit.
+    """
+    if not position.currency:
+        return None
+    currency, minor_unit_scale = major_currency(position.currency)
     price = position.current_price
     if minor_unit_scale != 1:
         price = price / minor_unit_scale
@@ -277,6 +313,20 @@ def add_day_stats(quote: MarketQuote, reference: MarketQuote) -> MarketQuote | N
     )
 
 
+def yahoo_listing_matches(asset: AssetConfig, ticker: str) -> bool:
+    """True when the Yahoo symbol is this Trading 212 listing.
+
+    Only an exchange suffix that can be seen on the ticker counts. A bare
+    symbol lets Yahoo pick its own primary listing, which can be a different
+    exchange in the same currency (ASML in Amsterdam against a German
+    holding). The previous close must not be copied in that case.
+    """
+    _, suffix = _split_symbol(_yahoo_query_symbol(asset))
+    if suffix is None or not _suffix_is_verifiable(suffix):
+        return False
+    return _ticker_matches_suffix(ticker, suffix)
+
+
 def quotes_for_assets(
     assets: list[AssetConfig],
     positions: list[Trading212Position],
@@ -287,8 +337,36 @@ def quotes_for_assets(
         position = match_position(asset, positions)
         if position is None:
             continue
-        quotes[asset.key] = position_to_quote(position)
+        quote = position_to_quote(position)
+        if quote is None:
+            continue
+        quotes[asset.key] = quote
     return quotes
+
+
+def _suffix_is_verifiable(suffix: str) -> bool:
+    """True when the suffix can be recognised on a Trading 212 ticker."""
+    return suffix.upper() in _SUFFIX_HINTS
+
+
+def _yahoo_query_symbol(asset: AssetConfig) -> str:
+    """Return the symbol Yahoo Finance is asked for.
+
+    A ``t212:`` provider symbol is only a listing override for Trading 212.
+    ``yf:`` and ``yahoo:`` symbols, and any other provider symbol, are what
+    Yahoo quotes.
+    """
+    provider = (asset.provider_symbol or "").strip()
+    lowered = provider.lower()
+    if not provider or lowered.startswith(("t212:", "trading212:", "cg:", "coingecko:")):
+        return asset.symbol.strip()
+    for prefix in ("yahoo:", "yf:"):
+        if lowered.startswith(prefix):
+            explicit = provider[len(prefix) :].strip()
+            return explicit or asset.symbol.strip()
+    if explicit_trading212_ticker(provider):
+        return asset.symbol.strip()
+    return provider
 
 
 def _split_symbol(symbol: str) -> tuple[str, str | None]:
@@ -347,26 +425,6 @@ def _ticker_matches_suffix(ticker: str, suffix: str) -> bool:
         return True
     letter = _SUFFIX_EXCHANGE_LETTERS.get(suffix)
     return letter is not None and _ticker_parts(ticker)[1] == letter
-
-
-def _inferred_currency(ticker: str) -> str | None:
-    """Best-effort listing currency when instrument metadata is missing."""
-    upper = ticker.upper()
-    if "_US_" in upper:
-        return "USD"
-    if "_LSE_" in upper or _ticker_parts(ticker)[1] == "l":
-        return "GBX"
-    if "_PL_" in upper or "_WAR_" in upper or "_WSE_" in upper:
-        return "PLN"
-    if "_DE_" in upper or "_GER_" in upper or "_FRA_" in upper:
-        return "EUR"
-    if "_NL_" in upper or "_AMS_" in upper:
-        return "EUR"
-    if "_FR_" in upper or "_PAR_" in upper:
-        return "EUR"
-    if upper.endswith("_CRYPTO"):
-        return "USD"
-    return None
 
 
 def _as_list(payload: Any) -> list[Any]:

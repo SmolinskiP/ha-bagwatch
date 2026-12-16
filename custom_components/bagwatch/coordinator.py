@@ -48,6 +48,7 @@ from .models import (
     build_portfolio_snapshot_from_transactions,
     group_transactions,
     major_currency,
+    net_quantity,
     parse_holdings_data,
     parse_holdings_text,
     parse_transactions_data,
@@ -59,7 +60,7 @@ from .provider import (
     TwelveDataClient,
     YahooFinanceClient,
 )
-from .trading212 import add_day_stats, explicit_trading212_ticker
+from .trading212 import add_day_stats, explicit_trading212_ticker, yahoo_listing_matches
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -258,8 +259,12 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
                 quotes = await self._async_fetch_quotes_for_assets(
                     [bundle.asset for bundle in bundles]
                 )
+                # A fully sold position has its gain in the ledger. Keep it
+                # when the current price is unknown, including after a restart.
                 bundles = [
-                    bundle for bundle in bundles if bundle.asset.key in quotes
+                    bundle
+                    for bundle in bundles
+                    if bundle.asset.key in quotes or net_quantity(bundle.transactions) == 0
                 ]
                 if not bundles:
                     _LOGGER.warning(
@@ -359,7 +364,7 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
         """Return the last known-good quote per asset, keyed by asset key."""
         if self.data is None:
             return {}
-        return {position.asset.key: position.quote for position in self.data.positions}
+        return {position.asset.key: position.quote for position in self.data.positions if position.quote is not None}
 
     async def _async_fetch_primary_quotes(
         self,
@@ -419,29 +424,33 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
 
         Trading 212 only prices open positions. Assets it does not hold (fully
         sold, held at another broker, crypto) are priced from Yahoo Finance,
-        which already supplies FX in this mode. That keeps closed positions and
-        their realized gain in the portfolio totals. Held assets keep the Trading
-        212 price and take the previous close and day stats from Yahoo Finance,
-        since Trading 212 positions carry only the current price.
+        which already supplies FX in this mode. Held assets keep the Trading
+        212 price. Previous close and day stats are copied from Yahoo only
+        when the Yahoo symbol is that same listing.
 
-        Trading 212 loads every open position in a single request, so one failed
-        request fails every asset. Before the first successful refresh the error
-        is raised, so setup retries. After that each asset falls back to its last
-        known quote, the same as a per-asset failure on the other providers.
+        A failed positions request does not stop the Yahoo refresh, including
+        the first one. Assets that were already priced from Trading 212 keep
+        that price unless Yahoo is quoting the same listing. Everything else
+        uses the Yahoo quote, or the last known quote when Yahoo fails too.
         """
+        t212_down = False
         try:
             held_quotes = await self._trading212_client.async_get_quotes(assets)
         except MarketDataError as err:
-            if self.data is None:
-                raise
-            return [err for _ in assets]
-
-        unheld = [asset.display_name for asset in assets if asset.key not in held_quotes]
-        if unheld:
-            _LOGGER.debug(
-                "No open Trading 212 position for %s; using Yahoo Finance",
-                ", ".join(unheld),
+            _LOGGER.warning(
+                "Trading 212 positions request failed; refreshing quotes from Yahoo Finance: %s",
+                err,
             )
+            held_quotes = {}
+            t212_down = True
+
+        if not t212_down:
+            unheld = [asset.display_name for asset in assets if asset.key not in held_quotes]
+            if unheld:
+                _LOGGER.debug(
+                    "No open Trading 212 position for %s; using Yahoo Finance",
+                    ", ".join(unheld),
+                )
         yahoo_results = await asyncio.gather(
             *(
                 self._yahoo_finance_client.async_get_quote(_without_trading212_symbol(asset))
@@ -454,6 +463,18 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
         for asset, yahoo_result in zip(assets, yahoo_results, strict=True):
             held_quote = held_quotes.get(asset.key)
             if held_quote is None:
+                if t212_down:
+                    previous = self._previous_quotes().get(asset.key)
+                    if (
+                        previous is not None
+                        and previous.exchange == "Trading 212"
+                        and (
+                            isinstance(yahoo_result, BaseException)
+                            or not yahoo_listing_matches(asset, previous.symbol)
+                        )
+                    ):
+                        results.append(previous)
+                        continue
                 if isinstance(yahoo_result, Exception):
                     yahoo_result = MarketDataError(
                         f"no open Trading 212 position and Yahoo Finance failed: {yahoo_result}"
@@ -466,6 +487,16 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
                     "No Yahoo Finance day stats for '%s': %s",
                     asset.display_name,
                     yahoo_result,
+                )
+                results.append(held_quote)
+                continue
+
+            if not yahoo_listing_matches(asset, held_quote.symbol):
+                _LOGGER.debug(
+                    "Yahoo Finance quote for '%s' is not confirmed to be Trading 212 "
+                    "listing %s; daily change left empty",
+                    asset.display_name,
+                    held_quote.symbol,
                 )
                 results.append(held_quote)
                 continue
@@ -507,9 +538,9 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
         pairs_to_fetch: set[tuple[str, str]] = set()
 
         for bundle in bundles:
-            quote_currency = quotes[bundle.asset.key].currency.upper()
-            if quote_currency != self._base_currency:
-                pairs_to_fetch.add((quote_currency, self._base_currency))
+            quote = quotes.get(bundle.asset.key)
+            if quote is not None and quote.currency.upper() != self._base_currency:
+                pairs_to_fetch.add((quote.currency.upper(), self._base_currency))
 
             for transaction in bundle.transactions:
                 if transaction.currency != self._base_currency:

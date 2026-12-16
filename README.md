@@ -109,9 +109,9 @@ Bagwatch currently supports three primary provider modes:
 
 - **Yahoo Finance (experimental)** for stocks, ETFs, crypto, and FX without a Twelve Data key
 - **Twelve Data** for stocks, ETFs, crypto, and FX with an API key
-- **Trading 212** for live prices of stocks and ETFs you currently hold in that account (FX, previous close and daily change come from Yahoo Finance)
+- **Trading 212** for live prices of stocks and ETFs you currently hold in that account. FX comes from Yahoo Finance. Previous close and daily change come from Yahoo only when its symbol is that same listing
 
-Trading 212 cannot quote a ticker you do not hold. Any Bagwatch asset without a matching open T212 position is priced from Yahoo Finance instead. That covers positions you have fully sold (so their realized gain stays in the totals), assets held at another broker, and crypto. A `t212:` provider symbol only picks which held T212 listing to use; it is ignored for the Yahoo Finance fallback.
+Trading 212 cannot quote a ticker you do not hold, and it is not used for crypto. Any other asset is priced from Yahoo Finance, including when Trading 212 itself is unreachable. A fully sold position keeps its realized gain even if no current price is available. A `t212:` provider symbol only picks which held listing to use; it is ignored for the Yahoo Finance fallback.
 
 For crypto, you can either:
 
@@ -189,7 +189,7 @@ Provider symbol tips:
 - use `cg:bitcoin` for an exact CoinGecko crypto id
 - use `yf:PKN.WA` or `yahoo:BTC-USD` for an exact Yahoo Finance symbol
 - use `t212:AAPL_US_EQ` for an exact Trading 212 listing when you hold the same symbol on more than one exchange
-- with Trading 212, write European listings with their Yahoo exchange suffix (`SAP.DE`, `ASML.AS`, `ENI.MI`). The suffix lets Trading 212 matching find the holding, and makes Yahoo Finance supply the previous close for the same listing. A bare `SAP` sends Yahoo to the US share in USD, so the daily change stays empty
+- with Trading 212, write the listing with the exchange suffix (`BP.L`, `SAP.DE`, `ASML.AS`). The suffix has to be the held listing, even when the account holds that symbol on only one exchange; `BP.L` is not priced from `BP_US_EQ`. A suffix Bagwatch can see on the Trading 212 ticker also lets Yahoo supply the previous close. A suffix it cannot check (`ENI.MI`), or a bare symbol, can still use the Trading 212 price when only one listing is held, but the daily change stays empty
 - use an exact provider symbol when the user-facing symbol is ambiguous
 
 Pence and other minor units:
@@ -254,8 +254,10 @@ This is useful when you want to confirm symbol formats, API keys, or provider re
 - Yahoo Finance support is experimental and unofficial, so it may break if Yahoo changes its endpoints.
 - When Yahoo Finance is the primary provider, stock quotes use pre-market and after-hours prices whenever Yahoo reports the session as anything other than closed. Daily change is measured against the previous regular close.
 - Daily portfolio change uses open positions with a positive previous close and applies the same current exchange rate to both prices. CoinGecko quotes do not include a previous close.
-- Trading 212 prices come from open positions only. The public API cannot quote a ticker you do not hold, so those assets and FX conversion use Yahoo Finance.
-- Trading 212 positions carry only the current price. For held assets, the previous close (and so the daily change), volume, market cap and dividend yield come from Yahoo Finance. They stay empty when Yahoo's quote is in another currency than the Trading 212 listing, or its previous close is far from the Trading 212 price, since that means a different listing.
+- Trading 212 prices come from open stock and ETF positions only. Crypto is not matched to a Trading 212 ticker. The public API cannot quote a ticker you do not hold, and a positions request that fails does not stop Yahoo Finance from pricing the other assets.
+- An exchange suffix is checked even when the account holds only one listing of that symbol. A different listing is left to Yahoo Finance.
+- Trading 212 positions carry only the current price, and only when the currency is reported or was confirmed for that ticker on an earlier refresh. Otherwise the price comes from Yahoo Finance. Previous close, volume, market cap, dividend yield and market state are copied from Yahoo only when the Yahoo symbol is the same listing. A matching currency is not enough.
+- A fully sold position keeps its realized gain when neither Trading 212 nor Yahoo Finance can price it.
 - The current accounting model is intentionally simple and useful: transaction-based, without turning the integration into accounting software.
 
 ## Star History

@@ -13,7 +13,7 @@ from typing import Any
 from aiohttp import BasicAuth, ClientError, ClientSession
 
 from .models import AssetConfig, MarketQuote, ProviderQuery, major_currency
-from .trading212 import parse_instrument, parse_positions, quotes_for_assets
+from .trading212 import parse_instrument, parse_positions, quotes_for_assets, remember_currencies
 from .yahoo_session import select_yahoo_session_quote, unix_timestamp_to_iso
 
 try:
@@ -858,6 +858,7 @@ class Trading212Client:
         )
         self._instruments_cache: tuple[float, list[dict[str, str]]] | None = None
         self._positions_cache: tuple[float, Any] | None = None
+        self._known_currencies: dict[str, str] = {}
 
     async def async_get_quotes(self, assets: list[AssetConfig]) -> dict[str, MarketQuote]:
         """Return quotes for assets that are currently held on Trading 212."""
@@ -865,7 +866,17 @@ class Trading212Client:
             return {}
         instruments = await self._async_get_instruments()
         payload = await self._async_get_positions_payload()
-        positions = parse_positions(payload, instruments)
+        positions = remember_currencies(
+            parse_positions(payload, instruments),
+            self._known_currencies,
+        )
+        for position in positions:
+            if position.currency is None:
+                _LOGGER.info(
+                    "Trading 212 position %s has no confirmed currency; "
+                    "its price will come from Yahoo Finance",
+                    position.ticker,
+                )
         return quotes_for_assets(assets, positions)
 
     async def async_validate(self) -> None:
