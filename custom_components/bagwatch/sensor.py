@@ -31,6 +31,7 @@ from .const import (
     ATTR_TRANSACTION_COUNT,
     ATTR_VOLUME,
     MARKET_STATE_OPTIONS,
+    PROVIDER_TRADING212,
     PROVIDER_YAHOO_FINANCE,
 )
 from .coordinator import BagwatchCoordinator
@@ -271,9 +272,12 @@ async def async_setup_entry(
 
     for asset in coordinator.get_configured_assets():
         for metric in POSITION_METRICS:
-            # Market sessions only exist for exchange-traded assets priced by Yahoo.
+            # Market sessions come from Yahoo and only exist for exchange-traded
+            # assets. Trading 212 mode takes them from the same Yahoo quote as the
+            # previous close.
             if metric.key == "market_state" and (
-                coordinator.provider != PROVIDER_YAHOO_FINANCE or asset.asset_type == "crypto"
+                coordinator.provider not in (PROVIDER_YAHOO_FINANCE, PROVIDER_TRADING212)
+                or asset.asset_type == "crypto"
             ):
                 continue
             entities.append(

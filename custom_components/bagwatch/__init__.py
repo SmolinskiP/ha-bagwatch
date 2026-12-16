@@ -10,11 +10,21 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .const import CONF_API_KEY, CONF_COINGECKO_API_KEY, CONF_PORTFOLIO, DOMAIN, PLATFORMS
+from .const import (
+    CONF_API_KEY,
+    CONF_COINGECKO_API_KEY,
+    CONF_PORTFOLIO,
+    CONF_T212_API_KEY,
+    CONF_T212_API_SECRET,
+    CONF_T212_ENVIRONMENT,
+    DEFAULT_T212_ENVIRONMENT,
+    DOMAIN,
+    PLATFORMS,
+)
 from .coordinator import BagwatchCoordinator, position_subentries
 from .entity import portfolio_device_info
 from .models import PortfolioValidationError, parse_holdings_text
-from .provider import CoinGeckoClient, TwelveDataClient, YahooFinanceClient
+from .provider import CoinGeckoClient, Trading212Client, TwelveDataClient, YahooFinanceClient
 
 
 @dataclass(slots=True)
@@ -51,12 +61,30 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     twelve_data_client = TwelveDataClient(session=session, api_key=api_key)
     coingecko_client = CoinGeckoClient(session=session, api_key=coingecko_api_key)
     yahoo_finance_client = YahooFinanceClient()
+    trading212_client = Trading212Client(
+        session=session,
+        api_key=str(
+            entry.options.get(CONF_T212_API_KEY, entry.data.get(CONF_T212_API_KEY, ""))
+        ),
+        api_secret=str(
+            entry.options.get(
+                CONF_T212_API_SECRET, entry.data.get(CONF_T212_API_SECRET, "")
+            )
+        ),
+        environment=str(
+            entry.options.get(
+                CONF_T212_ENVIRONMENT,
+                entry.data.get(CONF_T212_ENVIRONMENT, DEFAULT_T212_ENVIRONMENT),
+            )
+        ),
+    )
     coordinator = BagwatchCoordinator(
         hass=hass,
         entry=entry,
         twelve_data_client=twelve_data_client,
         coingecko_client=coingecko_client,
         yahoo_finance_client=yahoo_finance_client,
+        trading212_client=trading212_client,
     )
 
     await coordinator.async_config_entry_first_refresh()
