@@ -4,11 +4,14 @@
     "step": {
       "user": {
         "title": "Configure Bagwatch",
-        "description": "Set up the market data providers. Bagwatch supports Twelve Data and an experimental Yahoo Finance mode for stocks, ETFs and FX. Yahoo Finance is selected by default. Crypto can use the primary provider only, or CoinGecko first and then fall back to the selected primary provider.",
+        "description": "Set up the market data providers. Bagwatch supports Twelve Data, an experimental Yahoo Finance mode, and Trading 212 prices for stocks you currently hold there (other assets fall back to Yahoo Finance). Yahoo Finance is selected by default. Crypto can use the primary provider only, or CoinGecko first and then fall back to the selected primary provider.",
         "data": {
           "portfolio_name": "Portfolio name",
           "provider": "Primary market data provider",
           "api_key": "Twelve Data API key (required only for Twelve Data)",
+          "t212_api_key": "Trading 212 API key (required only for Trading 212)",
+          "t212_api_secret": "Trading 212 API secret (required only for Trading 212)",
+          "t212_environment": "Trading 212 environment",
           "crypto_price_provider": "Crypto price strategy",
           "coingecko_api_key": "CoinGecko API key (optional)",
           "base_currency": "Base currency",
@@ -22,6 +25,9 @@
           "portfolio_name": "Portfolio name",
           "provider": "Primary market data provider",
           "api_key": "Twelve Data API key (required only for Twelve Data)",
+          "t212_api_key": "Trading 212 API key (required only for Trading 212)",
+          "t212_api_secret": "Trading 212 API secret (required only for Trading 212)",
+          "t212_environment": "Trading 212 environment",
           "crypto_price_provider": "Crypto price strategy",
           "coingecko_api_key": "CoinGecko API key (optional)",
           "base_currency": "Base currency",
@@ -30,7 +36,9 @@
       }
     },
     "error": {
-      "invalid_configuration": "The provider settings are invalid. Check the selected provider and API keys."
+      "invalid_configuration": "The provider settings are invalid. Check the selected provider and API keys.",
+      "t212_invalid_auth": "Trading 212 rejected the API key and secret, or the key lacks the Portfolio permission. Check the key, secret and live/practice environment.",
+      "t212_cannot_connect": "Could not reach Trading 212 (network error or rate limit). Try again in a moment."
     },
     "abort": {
       "already_configured": "This portfolio is already configured."
@@ -80,7 +88,7 @@
             "fees_total": "Optional fees for this single trade.",
             "fx_rate": "Optional, only for trades in a currency other than your base currency. The exchange rate this trade actually settled at, as base currency per 1 unit of the trade currency. Example: base EUR, you bought a US stock and paid 0.92 EUR per 1 USD, so enter 0.92. This fixes the cost basis so it stops drifting with today's rate. Leave empty to keep using the live rate.",
             "settlement_base_amount": "Optional alternative to the FX rate, for foreign-currency trades. The total your broker charged in your base currency for quantity x unit price (fees excluded). Example: base EUR, you bought 10 shares at 50 USD (= 500 USD) and your broker debited 465 EUR, so enter 465. Bagwatch works out the rate from it. Use this or the FX rate, not both.",
-            "provider_symbol": "Optional exact provider ticker. For CoinGecko you can use cg:bitcoin. For Yahoo Finance you can use prefixes like yf:PKN.WA or yahoo:BTC-USD."
+            "provider_symbol": "Optional exact provider ticker. For CoinGecko you can use cg:bitcoin. For Yahoo Finance you can use prefixes like yf:PKN.WA or yahoo:BTC-USD. For Trading 212 you can use t212:AAPL_US_EQ when the listing is ambiguous."
           }
         },
         "init": {
@@ -112,7 +120,7 @@
             "fees_total": "Optional fees for this single trade.",
             "fx_rate": "Optional, only for trades in a currency other than your base currency. The exchange rate this trade actually settled at, as base currency per 1 unit of the trade currency. Example: base EUR, you bought a US stock and paid 0.92 EUR per 1 USD, so enter 0.92. This fixes the cost basis so it stops drifting with today's rate. Leave empty to keep using the live rate.",
             "settlement_base_amount": "Optional alternative to the FX rate, for foreign-currency trades. The total your broker charged in your base currency for quantity x unit price (fees excluded). Example: base EUR, you bought 10 shares at 50 USD (= 500 USD) and your broker debited 465 EUR, so enter 465. Bagwatch works out the rate from it. Use this or the FX rate, not both.",
-            "provider_symbol": "Optional exact provider ticker. For CoinGecko you can use cg:bitcoin. For Yahoo Finance you can use prefixes like yf:PKN.WA or yahoo:BTC-USD."
+            "provider_symbol": "Optional exact provider ticker. For CoinGecko you can use cg:bitcoin. For Yahoo Finance you can use prefixes like yf:PKN.WA or yahoo:BTC-USD. For Trading 212 you can use t212:AAPL_US_EQ when the listing is ambiguous."
           }
         },
         "reconfigure": {
@@ -144,7 +152,7 @@
             "fees_total": "Optional fees for this single trade.",
             "fx_rate": "Optional, only for trades in a currency other than your base currency. The exchange rate this trade actually settled at, as base currency per 1 unit of the trade currency. Example: base EUR, you bought a US stock and paid 0.92 EUR per 1 USD, so enter 0.92. This fixes the cost basis so it stops drifting with today's rate. Leave empty to keep using the live rate.",
             "settlement_base_amount": "Optional alternative to the FX rate, for foreign-currency trades. The total your broker charged in your base currency for quantity x unit price (fees excluded). Example: base EUR, you bought 10 shares at 50 USD (= 500 USD) and your broker debited 465 EUR, so enter 465. Bagwatch works out the rate from it. Use this or the FX rate, not both.",
-            "provider_symbol": "Optional exact provider ticker. For CoinGecko you can use cg:bitcoin. For Yahoo Finance you can use prefixes like yf:PKN.WA or yahoo:BTC-USD."
+            "provider_symbol": "Optional exact provider ticker. For CoinGecko you can use cg:bitcoin. For Yahoo Finance you can use prefixes like yf:PKN.WA or yahoo:BTC-USD. For Trading 212 you can use t212:AAPL_US_EQ when the listing is ambiguous."
           }
         }
       }
@@ -154,11 +162,14 @@
     "step": {
       "init": {
         "title": "Bagwatch options",
-        "description": "Update provider settings. Transactions are managed separately from the integration page.",
+        "description": "Update provider settings. Transactions are managed separately from the integration page. Trading 212 only prices instruments you currently hold in that account; other assets use Yahoo Finance. It does not import the portfolio.",
         "data": {
           "portfolio_name": "Portfolio name",
           "provider": "Primary market data provider",
           "api_key": "Twelve Data API key (required only for Twelve Data)",
+          "t212_api_key": "Trading 212 API key (required only for Trading 212)",
+          "t212_api_secret": "Trading 212 API secret (required only for Trading 212)",
+          "t212_environment": "Trading 212 environment",
           "crypto_price_provider": "Crypto price strategy",
           "coingecko_api_key": "CoinGecko API key (optional)",
           "base_currency": "Base currency",
@@ -167,7 +178,9 @@
       }
     },
     "error": {
-      "invalid_configuration": "The provider settings are invalid. Check the selected provider and API keys."
+      "invalid_configuration": "The provider settings are invalid. Check the selected provider and API keys.",
+      "t212_invalid_auth": "Trading 212 rejected the API key and secret, or the key lacks the Portfolio permission. Check the key, secret and live/practice environment.",
+      "t212_cannot_connect": "Could not reach Trading 212 (network error or rate limit). Try again in a moment."
     }
   }
 }

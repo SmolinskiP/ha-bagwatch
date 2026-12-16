@@ -421,9 +421,9 @@ class PositionSnapshot:
     """Calculated snapshot for a single tracked asset."""
 
     asset: AssetConfig
-    quote: MarketQuote
-    price_to_base_rate: Decimal
-    current_price_base: Decimal
+    quote: MarketQuote | None
+    price_to_base_rate: Decimal | None
+    current_price_base: Decimal | None
     quantity: Decimal
     average_cost_base: Decimal | None
     market_value_base: Decimal
@@ -584,6 +584,17 @@ def group_transactions(transactions: list[TransactionConfig]) -> list[Transactio
     return sorted(bundles, key=lambda bundle: bundle.asset.display_name.lower())
 
 
+def net_quantity(transactions: list[TransactionConfig]) -> Decimal:
+    """Return the open quantity left after these transactions."""
+    quantity = Decimal("0")
+    for transaction in transactions:
+        if transaction.transaction_type == TRANSACTION_TYPE_BUY:
+            quantity += transaction.quantity
+        else:
+            quantity -= transaction.quantity
+    return quantity
+
+
 def parse_holdings_data(raw_holdings: list[dict[str, Any]]) -> list[HoldingConfig]:
     """Parse and validate legacy holdings from Python data."""
     if not isinstance(raw_holdings, list) or not raw_holdings:
@@ -667,20 +678,7 @@ def build_portfolio_snapshot_from_transactions(
     has_daily_change = False
 
     for bundle in bundles:
-        if bundle.asset.key not in quotes:
-            raise PortfolioValidationError(
-                f"Missing quote for asset '{bundle.asset.display_name}'"
-            )
-
-        quote = quotes[bundle.asset.key]
-        quote_currency = _normalize_currency(quote.currency)
-        if quote_currency is None:
-            raise PortfolioValidationError(
-                f"Missing quote currency for asset '{bundle.asset.display_name}'"
-            )
-
-        price_to_base_rate = _get_fx_rate(quote_currency, base_currency, fx_rates)
-        current_price_base = quote.price * price_to_base_rate
+        quote = quotes.get(bundle.asset.key)
 
         quantity = Decimal("0")
         open_cost_base = Decimal("0")
@@ -723,6 +721,54 @@ def build_portfolio_snapshot_from_transactions(
             open_cost_base -= cost_of_sale_base
             if quantity == 0:
                 open_cost_base = Decimal("0")
+
+        if quote is None:
+            if quantity != 0:
+                raise PortfolioValidationError(
+                    f"Missing quote for asset '{bundle.asset.display_name}'"
+                )
+            realized_gain_pct = (
+                (realized_gain_base / realized_cost_basis_base) * Decimal("100")
+                if realized_cost_basis_base != 0
+                else None
+            )
+            positions.append(
+                PositionSnapshot(
+                    asset=bundle.asset,
+                    quote=None,
+                    price_to_base_rate=None,
+                    current_price_base=None,
+                    quantity=quantity,
+                    average_cost_base=None,
+                    market_value_base=Decimal("0"),
+                    cost_basis_base=Decimal("0"),
+                    unrealized_gain_base=Decimal("0"),
+                    unrealized_gain_pct=None,
+                    realized_gain_base=realized_gain_base,
+                    realized_gain_pct=realized_gain_pct,
+                    realized_cost_basis_base=realized_cost_basis_base,
+                    daily_change_base=None,
+                    daily_change_pct=None,
+                    daily_value_change_base=None,
+                    total_fees_base=total_fees_base,
+                    transaction_count=len(bundle.transactions),
+                    last_trade_date=bundle.transactions[-1].trade_date,
+                    is_fx_estimate=is_fx_estimate,
+                    is_closed=True,
+                )
+            )
+            realized_gain_total += realized_gain_base
+            realized_cost_total += realized_cost_basis_base
+            continue
+
+        quote_currency = _normalize_currency(quote.currency)
+        if quote_currency is None:
+            raise PortfolioValidationError(
+                f"Missing quote currency for asset '{bundle.asset.display_name}'"
+            )
+
+        price_to_base_rate = _get_fx_rate(quote_currency, base_currency, fx_rates)
+        current_price_base = quote.price * price_to_base_rate
 
         average_cost_base = open_cost_base / quantity if quantity > 0 else None
         market_value_base = quantity * current_price_base

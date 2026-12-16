@@ -31,6 +31,7 @@ from .const import (
     ATTR_TRANSACTION_COUNT,
     ATTR_VOLUME,
     MARKET_STATE_OPTIONS,
+    PROVIDER_TRADING212,
     PROVIDER_YAHOO_FINANCE,
 )
 from .coordinator import BagwatchCoordinator
@@ -271,9 +272,12 @@ async def async_setup_entry(
 
     for asset in coordinator.get_configured_assets():
         for metric in POSITION_METRICS:
-            # Market sessions only exist for exchange-traded assets priced by Yahoo.
+            # Market sessions come from Yahoo and only exist for exchange-traded
+            # assets. Trading 212 mode takes them from the same Yahoo quote as the
+            # previous close.
             if metric.key == "market_state" and (
-                coordinator.provider != PROVIDER_YAHOO_FINANCE or asset.asset_type == "crypto"
+                coordinator.provider not in (PROVIDER_YAHOO_FINANCE, PROVIDER_TRADING212)
+                or asset.asset_type == "crypto"
             ):
                 continue
             entities.append(
@@ -413,6 +417,8 @@ class PositionSensor(PositionEntity, SensorEntity):
         if self._metric.monetary_unit == "base":
             return self.coordinator.data.base_currency if self.coordinator.data else None
         if self._metric.monetary_unit == "quote":
+            if position.quote is None:
+                return None
             return position.quote.currency
         return self._metric.unit
 
@@ -466,18 +472,21 @@ class PositionSensor(PositionEntity, SensorEntity):
             return _round(position.daily_value_change_base)
         if self._metric.key == "daily_change_pct":
             return _round(position.daily_change_pct, 2)
+        quote = position.quote
+        if quote is None:
+            return None
         if self._metric.key == "volume":
-            return position.quote.volume
+            return quote.volume
         if self._metric.key == "market_cap":
-            if position.quote.market_cap is None:
+            if quote.market_cap is None or position.price_to_base_rate is None:
                 return None
-            return _round(position.quote.market_cap * position.price_to_base_rate, 2)
+            return _round(quote.market_cap * position.price_to_base_rate, 2)
         if self._metric.key == "dividend_yield":
-            return _round(position.quote.dividend_yield, 2)
+            return _round(quote.dividend_yield, 2)
         if self._metric.key == "market_state":
             # ENUM sensors reject states outside their options list.
-            if position.quote.market_state in MARKET_STATE_OPTIONS:
-                return position.quote.market_state
+            if quote.market_state in MARKET_STATE_OPTIONS:
+                return quote.market_state
             return None
         return None
 
@@ -488,24 +497,25 @@ class PositionSensor(PositionEntity, SensorEntity):
         if position is None:
             return {}
 
+        quote = position.quote
         return {
-            ATTR_DATA_SOURCE: position.quote.exchange or "unknown",
+            ATTR_DATA_SOURCE: (quote.exchange if quote and quote.exchange else "unknown"),
             ATTR_BASE_CURRENCY: self.coordinator.data.base_currency if self.coordinator.data else None,
-            ATTR_QUOTE_CURRENCY: position.quote.currency,
-            ATTR_NATIVE_PRICE: _round(position.quote.price, 6),
+            ATTR_QUOTE_CURRENCY: quote.currency if quote else None,
+            ATTR_NATIVE_PRICE: _round(quote.price, 6) if quote else None,
             ATTR_PRICE_TO_BASE_RATE: _round(position.price_to_base_rate, 8),
             ATTR_IS_FX_ESTIMATE: position.is_fx_estimate,
-            ATTR_AS_OF: position.quote.as_of,
-            ATTR_PREVIOUS_CLOSE: _round(position.quote.previous_close, 6),
-            ATTR_VOLUME: position.quote.volume,
-            ATTR_MARKET_CAP: _round(position.quote.market_cap, 2),
-            ATTR_DIVIDEND_YIELD: _round(position.quote.dividend_yield, 2),
+            ATTR_AS_OF: quote.as_of if quote else None,
+            ATTR_PREVIOUS_CLOSE: _round(quote.previous_close, 6) if quote else None,
+            ATTR_VOLUME: quote.volume if quote else None,
+            ATTR_MARKET_CAP: _round(quote.market_cap, 2) if quote else None,
+            ATTR_DIVIDEND_YIELD: _round(quote.dividend_yield, 2) if quote else None,
             ATTR_TRANSACTION_COUNT: position.transaction_count,
             ATTR_AVERAGE_COST_BASE: _round(position.average_cost_base, 8),
             ATTR_LAST_TRADE_DATE: position.last_trade_date.isoformat(),
             ATTR_IS_CLOSED: position.is_closed,
             "symbol": position.asset.symbol,
-            "provider_symbol": position.quote.symbol,
+            "provider_symbol": quote.symbol if quote else position.asset.provider_symbol,
             "asset_type": position.asset.asset_type,
         }
 
