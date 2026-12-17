@@ -14,7 +14,12 @@ from .const import CONF_API_KEY, CONF_COINGECKO_API_KEY, CONF_PORTFOLIO, DOMAIN,
 from .coordinator import BagwatchCoordinator, position_subentries
 from .entity import portfolio_device_info
 from .models import PortfolioValidationError, parse_holdings_text
-from .provider import CoinGeckoClient, TwelveDataClient, YahooFinanceClient
+from .provider import (
+    BankierFundClient,
+    CoinGeckoClient,
+    TwelveDataClient,
+    YahooFinanceClient,
+)
 
 
 @dataclass(slots=True)
@@ -51,12 +56,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     twelve_data_client = TwelveDataClient(session=session, api_key=api_key)
     coingecko_client = CoinGeckoClient(session=session, api_key=coingecko_api_key)
     yahoo_finance_client = YahooFinanceClient()
+    bankier_fund_client = BankierFundClient(session=session)
     coordinator = BagwatchCoordinator(
         hass=hass,
         entry=entry,
         twelve_data_client=twelve_data_client,
         coingecko_client=coingecko_client,
         yahoo_finance_client=yahoo_finance_client,
+        bankier_fund_client=bankier_fund_client,
     )
 
     await coordinator.async_config_entry_first_refresh()
