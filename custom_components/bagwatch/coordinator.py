@@ -51,10 +51,12 @@ from .models import (
     parse_transactions_data,
 )
 from .provider import (
+    BankierFundClient,
     CoinGeckoClient,
     MarketDataError,
     TwelveDataClient,
     YahooFinanceClient,
+    bankier_fund_symbol,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -105,12 +107,14 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
         twelve_data_client: TwelveDataClient,
         coingecko_client: CoinGeckoClient,
         yahoo_finance_client: YahooFinanceClient,
+        bankier_fund_client: BankierFundClient,
     ) -> None:
         """Initialize the coordinator."""
         self.config_entry = entry
         self._twelve_data_client = twelve_data_client
         self._coingecko_client = coingecko_client
         self._yahoo_finance_client = yahoo_finance_client
+        self._bankier_fund_client = bankier_fund_client
         self._portfolio_name = str(
             self._entry_value(CONF_PORTFOLIO_NAME, DEFAULT_PORTFOLIO_NAME)
         ).strip()
@@ -305,6 +309,20 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
     ) -> dict[str, MarketQuote]:
         """Fetch quotes with provider routing and crypto fallback."""
         quotes: dict[str, MarketQuote] = {}
+        # Assets with a bankier:<SYMBOL> provider symbol (Polish TFI funds) are
+        # always priced by bankier.pl, regardless of the primary provider.
+        bankier_assets: list[AssetConfig] = [
+            asset for asset in assets if bankier_fund_symbol(asset.provider_symbol)
+        ]
+        assets = [
+            asset for asset in assets if not bankier_fund_symbol(asset.provider_symbol)
+        ]
+        if bankier_assets:
+            results = await asyncio.gather(
+                *(self._bankier_fund_client.async_get_quote(asset) for asset in bankier_assets),
+                return_exceptions=True,
+            )
+            quotes.update(self._collect_quotes(bankier_assets, results))
         primary_assets: list[AssetConfig] = [
             asset for asset in assets if asset.asset_type != "crypto"
         ]
@@ -370,6 +388,14 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
             raise MarketDataError(f"Unsupported provider configured: {self._provider}")
 
         results = await asyncio.gather(*tasks, return_exceptions=True)
+        return self._collect_quotes(assets, results)
+
+    def _collect_quotes(
+        self,
+        assets: list[AssetConfig],
+        results: list[MarketQuote | BaseException],
+    ) -> dict[str, MarketQuote]:
+        """Map quote results to assets, reusing the last known quote on failure."""
         previous_quotes = self._previous_quotes()
         quotes: dict[str, MarketQuote] = {}
         for asset, result in zip(assets, results, strict=True):
