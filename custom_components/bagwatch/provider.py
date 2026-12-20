@@ -7,6 +7,8 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 import logging
+import math
+import re
 import time
 from typing import Any
 
@@ -429,6 +431,159 @@ class CoinGeckoClient:
         return _finite_decimal(value)
 
 
+BANKIER_PROVIDER_PREFIX = "bankier:"
+_CURRENCY_CODE = re.compile(r"[A-Za-z]{3}")
+
+
+def has_bankier_prefix(provider_symbol: str | None) -> bool:
+    """True when the provider symbol is routed to bankier.pl, even with no symbol."""
+    return bool(provider_symbol) and provider_symbol.strip().lower().startswith(
+        BANKIER_PROVIDER_PREFIX
+    )
+
+
+def bankier_fund_symbol(provider_symbol: str | None) -> str | None:
+    """Return the bankier.pl fund symbol from a ``bankier:<SYMBOL>`` provider symbol."""
+    if not has_bankier_prefix(provider_symbol):
+        return None
+    # bankier.pl symbols are upper-case and the API is case-sensitive.
+    symbol = provider_symbol.strip()[len(BANKIER_PROVIDER_PREFIX):].strip().upper()
+    return symbol or None
+
+
+def _bankier_timestamp(value: Any) -> float | None:
+    """Return a bankier.pl millisecond timestamp, or None when it is not usable."""
+    if value in (None, "") or isinstance(value, bool):
+        return None
+    try:
+        timestamp = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(timestamp) or timestamp <= 0:
+        return None
+    try:
+        datetime.fromtimestamp(timestamp / 1000, tz=UTC)
+    except (ValueError, OverflowError, OSError):
+        return None
+    return timestamp
+
+
+def _bankier_timestamp_to_iso(timestamp: float | None) -> str | None:
+    """Convert a validated bankier.pl millisecond timestamp to ISO 8601."""
+    if timestamp is None:
+        return None
+    return datetime.fromtimestamp(timestamp / 1000, tz=UTC).isoformat()
+
+
+def parse_bankier_fund_payload(symbol: str, payload: Any) -> MarketQuote:
+    """Build a quote from a bankier.pl fund chart-data payload.
+
+    The payload holds the daily NAV series as ``[timestamp_ms, value]`` pairs
+    plus a ``profile_data`` block with the latest valuation. Unknown symbols
+    still return HTTP 200, just with empty data, so that case is an error here.
+
+    The newest dated valuation wins, whether it comes from the profile or the
+    series. The previous close is the latest NAV dated before it; when the
+    valuation has no usable date the previous close is left empty rather than
+    guessed. The currency is never assumed.
+    """
+    try:
+        series = payload["data"][0]
+        profile = series.get("profile_data") or {}
+        raw_points = series.get("data") or []
+    except (KeyError, IndexError, TypeError, AttributeError) as err:
+        raise MarketDataError(f"bankier.pl returned an invalid payload for '{symbol}'") from err
+    if not isinstance(profile, dict) or not isinstance(raw_points, list):
+        raise MarketDataError(f"bankier.pl returned an invalid payload for '{symbol}'")
+
+    valuations: dict[float, Decimal] = {}
+    for point in raw_points:
+        if not isinstance(point, (list, tuple)) or len(point) < 2:
+            continue
+        timestamp = _bankier_timestamp(point[0])
+        value = _finite_decimal(point[1])
+        if timestamp is None or value is None or value <= 0:
+            continue
+        valuations[timestamp] = value
+
+    profile_price = _finite_decimal(profile.get("last_value"))
+    if profile_price is not None and profile_price <= 0:
+        profile_price = None
+    profile_timestamp = _bankier_timestamp(profile.get("last_value_date"))
+    if profile_price is not None and profile_timestamp is not None:
+        # The profile is a dated valuation like any series point, and wins a tie.
+        valuations[profile_timestamp] = profile_price
+
+    ordered = sorted(valuations.items())
+    price_timestamp: float | None = None
+    previous_close: Decimal | None = None
+    if ordered:
+        price_timestamp, price = ordered[-1]
+        previous_close = ordered[-2][1] if len(ordered) >= 2 else None
+    elif profile_price is not None:
+        price = profile_price
+    else:
+        raise MarketDataError(f"No bankier.pl fund valuation returned for '{symbol}'")
+
+    currency = str(profile.get("currency") or "").strip()
+    if not _CURRENCY_CODE.fullmatch(currency):
+        raise MarketDataError(f"bankier.pl returned no fund currency for '{symbol}'")
+    currency = currency.upper()
+
+    return MarketQuote(
+        symbol=symbol,
+        price=price,
+        currency=currency,
+        exchange="bankier.pl",
+        asset_type="Mutual Fund",
+        as_of=_bankier_timestamp_to_iso(price_timestamp),
+        previous_close=previous_close,
+    )
+
+
+class BankierFundClient:
+    """Client for Polish investment fund (TFI) valuations published by bankier.pl.
+
+    Used for assets whose provider symbol is ``bankier:<SYMBOL>``, e.g.
+    ``bankier:PIO52``. Fund NAVs are published once per business day, so
+    responses are cached for longer than exchange quotes.
+    """
+
+    _URL = "https://api.bankier.pl/quotes/public/bankier-tfi/bankier-fund-chart-data"
+    _CACHE_TTL_SECONDS = 900.0
+
+    def __init__(self, session: ClientSession) -> None:
+        """Initialize the client."""
+        self._session = session
+        self._response_cache: dict[str, tuple[float, MarketQuote]] = {}
+
+    async def async_get_quote(self, asset: AssetConfig) -> MarketQuote:
+        """Fetch the latest fund valuation for an asset."""
+        symbol = bankier_fund_symbol(asset.provider_symbol)
+        if symbol is None:
+            raise MarketDataError(
+                f"Asset '{asset.symbol}' has no bankier.pl fund symbol (expected 'bankier:<SYMBOL>')"
+            )
+        now = time.monotonic()
+        cached = self._response_cache.get(symbol)
+        if cached is not None and now - cached[0] < self._CACHE_TTL_SECONDS:
+            return cached[1]
+        try:
+            async with asyncio.timeout(20):
+                async with self._session.get(
+                    self._URL,
+                    # 1W is the smallest range that still includes the previous NAV.
+                    params={"symbol": symbol, "range": "1W"},
+                ) as response:
+                    response.raise_for_status()
+                    payload = await response.json(content_type=None)
+        except (TimeoutError, ClientError, ValueError) as err:
+            raise MarketDataError(f"Request to bankier.pl for fund '{symbol}' failed") from err
+        quote = parse_bankier_fund_payload(symbol, payload)
+        self._response_cache[symbol] = (now, quote)
+        return quote
+
+
 class YahooFinanceClient:
     """Experimental Yahoo Finance client powered by yfinance."""
 
@@ -700,7 +855,7 @@ class YahooFinanceClient:
             return None
         cleaned = provider_symbol.strip()
         lowered = cleaned.lower()
-        if lowered.startswith(("cg:", "coingecko:")):
+        if lowered.startswith(("cg:", "coingecko:", BANKIER_PROVIDER_PREFIX)):
             return None
         for prefix in ("yahoo:", "yf:"):
             if lowered.startswith(prefix):

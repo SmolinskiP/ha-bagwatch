@@ -189,7 +189,8 @@ Provider symbol tips:
 - use `cg:bitcoin` for an exact CoinGecko crypto id
 - use `yf:PKN.WA` or `yahoo:BTC-USD` for an exact Yahoo Finance symbol
 - use `t212:AAPL_US_EQ` for an exact Trading 212 listing when you hold the same symbol on more than one exchange
-- with Trading 212, write the listing with the exchange suffix (`BP.L`, `SAP.DE`, `ASML.AS`). The suffix has to be the held listing, even when the account holds that symbol on only one exchange; `BP.L` is not priced from `BP_US_EQ`. A suffix Bagwatch can see on the Trading 212 ticker also lets Yahoo supply the previous close. A suffix it cannot check (`ENI.MI`), or a bare symbol, can still use the Trading 212 price when only one listing is held, but the daily change stays empty
+- with Trading 212, write the listing with the exchange suffix (`BP.L`, `SAP.DE`, `ASML.AS`). The suffix has to be the held listing, even when the account holds that symbol on only one exchange; `BP.L` is not priced from `BP_US_EQ`. A suffix Bagwatch can see on the Trading 212 ticker also lets Yahoo supply the previous close. A suffix it cannot check (`ENI.MI`), or a bare symbol, can still use the Trading 212 price when only one listing is held and that listing is not on another known exchange (`ENI.MI` is not priced from `ENI_US_EQ`), but the daily change stays empty
+- use `bankier:PIO52` for a Polish investment fund (TFI) priced by bankier.pl; the symbol is the one in the fund's bankier.pl URL, e.g. `bankier.pl/fundusze/notowania/PIO52`. Such assets are always priced by bankier.pl, whichever primary provider is selected
 - use an exact provider symbol when the user-facing symbol is ambiguous
 
 Pence and other minor units:
@@ -239,6 +240,7 @@ python scripts\test_twelve_data.py quote
 python scripts\test_twelve_data.py fx
 python scripts\test_coingecko.py price
 python scripts\test_coingecko.py coins --match bitcoin
+python scripts\test_bankier.py PIO52
 python scripts\test_yahoo_finance.py quote
 python scripts\test_yahoo_finance.py fx
 python scripts\test_all_providers.py
@@ -258,6 +260,7 @@ This is useful when you want to confirm symbol formats, API keys, or provider re
 - An exchange suffix is checked even when the account holds only one listing of that symbol. A different listing is left to Yahoo Finance.
 - Trading 212 positions carry only the current price, and only when the currency is reported or was confirmed for that ticker on an earlier refresh. Otherwise the price comes from Yahoo Finance. Previous close, volume, market cap, dividend yield and market state are copied from Yahoo only when the Yahoo symbol is the same listing. A matching currency is not enough.
 - A fully sold position keeps its realized gain when neither Trading 212 nor Yahoo Finance can price it.
+- bankier.pl fund valuations (`bankier:` provider symbols) are published once per business day; the previous close is the prior valuation, and responses are cached for 15 minutes. The data comes from an unofficial public endpoint that bankier.pl can change or block at any time; a response without a fund currency is rejected rather than assumed to be PLN.
 - The current accounting model is intentionally simple and useful: transaction-based, without turning the integration into accounting software.
 
 ## Star History

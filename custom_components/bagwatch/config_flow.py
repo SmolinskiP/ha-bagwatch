@@ -80,7 +80,13 @@ from .models import (
     group_transactions,
     parse_transactions_data,
 )
-from .provider import MarketDataError, Trading212AuthError, Trading212Client
+from .provider import (
+    MarketDataError,
+    Trading212AuthError,
+    Trading212Client,
+    bankier_fund_symbol,
+    has_bankier_prefix,
+)
 
 
 def _subentry_sort_key(subentry: Any) -> tuple[str, str]:
@@ -419,6 +425,10 @@ def _normalize_transaction_input(
         CONF_FX_RATE: fx_rate,
         CONF_PROVIDER_SYMBOL: _clean_optional_text(user_input.get(CONF_PROVIDER_SYMBOL)),
     }
+
+    provider_symbol = transaction[CONF_PROVIDER_SYMBOL]
+    if has_bankier_prefix(provider_symbol) and bankier_fund_symbol(provider_symbol) is None:
+        raise PortfolioValidationError("bankier: needs a fund symbol, e.g. bankier:PIO52")
 
     transaction = {key: value for key, value in transaction.items() if value is not None}
     normalized_transaction = TransactionConfig.from_dict(transaction)
