@@ -56,7 +56,7 @@ from .provider import (
     MarketDataError,
     TwelveDataClient,
     YahooFinanceClient,
-    bankier_fund_symbol,
+    has_bankier_prefix,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -308,21 +308,40 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
         assets: list[AssetConfig],
     ) -> dict[str, MarketQuote]:
         """Fetch quotes with provider routing and crypto fallback."""
-        quotes: dict[str, MarketQuote] = {}
-        # Assets with a bankier:<SYMBOL> provider symbol (Polish TFI funds) are
-        # always priced by bankier.pl, regardless of the primary provider.
+        # Assets with a bankier: provider symbol (Polish TFI funds) are always
+        # priced by bankier.pl, regardless of the primary provider.
         bankier_assets: list[AssetConfig] = [
-            asset for asset in assets if bankier_fund_symbol(asset.provider_symbol)
+            asset for asset in assets if has_bankier_prefix(asset.provider_symbol)
         ]
-        assets = [
-            asset for asset in assets if not bankier_fund_symbol(asset.provider_symbol)
+        market_assets: list[AssetConfig] = [
+            asset for asset in assets if not has_bankier_prefix(asset.provider_symbol)
         ]
-        if bankier_assets:
-            results = await asyncio.gather(
-                *(self._bankier_fund_client.async_get_quote(asset) for asset in bankier_assets),
-                return_exceptions=True,
-            )
-            quotes.update(self._collect_quotes(bankier_assets, results))
+        bankier_quotes, quotes = await asyncio.gather(
+            self._async_fetch_bankier_quotes(bankier_assets),
+            self._async_fetch_market_quotes(market_assets),
+        )
+        quotes.update(bankier_quotes)
+        return quotes
+
+    async def _async_fetch_bankier_quotes(
+        self,
+        assets: list[AssetConfig],
+    ) -> dict[str, MarketQuote]:
+        """Fetch bankier.pl fund valuations."""
+        if not assets:
+            return {}
+        results = await asyncio.gather(
+            *(self._bankier_fund_client.async_get_quote(asset) for asset in assets),
+            return_exceptions=True,
+        )
+        return self._collect_quotes(assets, results)
+
+    async def _async_fetch_market_quotes(
+        self,
+        assets: list[AssetConfig],
+    ) -> dict[str, MarketQuote]:
+        """Fetch exchange and crypto quotes from CoinGecko and the primary provider."""
+        quotes: dict[str, MarketQuote] = {}
         primary_assets: list[AssetConfig] = [
             asset for asset in assets if asset.asset_type != "crypto"
         ]

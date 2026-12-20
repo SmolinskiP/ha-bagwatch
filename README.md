@@ -247,7 +247,7 @@ This is useful when you want to confirm symbol formats, API keys, or provider re
 - Yahoo Finance support is experimental and unofficial, so it may break if Yahoo changes its endpoints.
 - When Yahoo Finance is the primary provider, stock quotes use pre-market and after-hours prices whenever Yahoo reports the session as anything other than closed. Daily change is measured against the previous regular close.
 - Daily portfolio change uses open positions with a positive previous close and applies the same current exchange rate to both prices. CoinGecko quotes do not include a previous close.
-- bankier.pl fund valuations (`bankier:` provider symbols) are published once per business day; the previous close is the prior valuation, and responses are cached for 15 minutes.
+- bankier.pl fund valuations (`bankier:` provider symbols) are published once per business day; the previous close is the prior valuation, and responses are cached for 15 minutes. The data comes from an unofficial public endpoint that bankier.pl can change or block at any time; a response without a fund currency is rejected rather than assumed to be PLN.
 - The current accounting model is intentionally simple and useful: transaction-based, without turning the integration into accounting software.
 
 ## Star History

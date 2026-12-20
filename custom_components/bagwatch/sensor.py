@@ -34,7 +34,7 @@ from .const import (
     PROVIDER_YAHOO_FINANCE,
 )
 from .coordinator import BagwatchCoordinator
-from .provider import bankier_fund_symbol
+from .provider import has_bankier_prefix
 from .entity import BagwatchEntity, PositionEntity, portfolio_device_info
 
 
@@ -276,7 +276,7 @@ async def async_setup_entry(
             if metric.key == "market_state" and (
                 coordinator.provider != PROVIDER_YAHOO_FINANCE
                 or asset.asset_type == "crypto"
-                or bankier_fund_symbol(asset.provider_symbol)
+                or has_bankier_prefix(asset.provider_symbol)
             ):
                 continue
             entities.append(

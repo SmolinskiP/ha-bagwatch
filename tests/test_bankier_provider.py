@@ -79,8 +79,16 @@ def test_parse_payload_uses_latest_valuation_and_previous_nav() -> None:
     assert quote.as_of == "2026-12-14T23:00:00+00:00"
 
 
+@pytest.mark.parametrize(
+    ("provider_symbol", "expected"),
+    [("bankier:PIO52", True), (" BANKIER: ", True), ("bankier:", True), ("yf:PKN.WA", False), (None, False)],
+)
+def test_has_bankier_prefix(provider_symbol: str | None, expected: bool) -> None:
+    assert provider.has_bankier_prefix(provider_symbol) is expected
+
+
 def test_parse_payload_falls_back_to_last_series_point() -> None:
-    payload = {"data": [{"data": PAYLOAD["data"][0]["data"], "profile_data": {}}]}
+    payload = {"data": [{"data": PAYLOAD["data"][0]["data"], "profile_data": {"currency": "PLN"}}]}
 
     quote = provider.parse_bankier_fund_payload("PIO52", payload)
 
@@ -97,6 +105,86 @@ def test_parse_payload_keeps_fund_currency() -> None:
     quote = provider.parse_bankier_fund_payload("PCS22", payload)
 
     assert quote.currency == "USD"
+    assert quote.previous_close is None
+
+
+@pytest.mark.parametrize(
+    "profile", [{}, {"currency": " "}, {"currency": "N/A"}, {"currency": None}, {"currency": "ŁŁŁ"}, {"currency": "uſd"}]
+)
+def test_parse_payload_rejects_missing_currency(profile: dict[str, Any]) -> None:
+    payload = {"data": [{"data": PAYLOAD["data"][0]["data"], "profile_data": profile}]}
+
+    with pytest.raises(provider.MarketDataError, match="currency"):
+        provider.parse_bankier_fund_payload("PIO52", payload)
+
+
+def test_parse_payload_prefers_newer_series_point_over_stale_profile() -> None:
+    profile = {"currency": "PLN", "last_value": 52.44, "last_value_date": 1797202800000}
+    payload = {"data": [{"data": PAYLOAD["data"][0]["data"], "profile_data": profile}]}
+
+    quote = provider.parse_bankier_fund_payload("PIO52", payload)
+
+    assert quote.price == Decimal("53.06")
+    assert quote.previous_close == Decimal("52.44")
+    assert quote.as_of == "2026-12-14T23:00:00+00:00"
+
+
+def test_parse_payload_profile_between_series_points_is_the_previous_close() -> None:
+    points = [[1796943600000, 51.0], [1797289200000, 53.0]]
+    profile = {"currency": "PLN", "last_value": 52.0, "last_value_date": 1797202800000}
+    payload = {"data": [{"data": points, "profile_data": profile}]}
+
+    quote = provider.parse_bankier_fund_payload("PIO52", payload)
+
+    assert quote.price == Decimal("53.0")
+    assert quote.previous_close == Decimal("52.0")
+
+
+def test_parse_payload_dated_profile_newer_than_series() -> None:
+    profile = {"currency": "PLN", "last_value": 54.0, "last_value_date": 1797375600000}
+    payload = {"data": [{"data": PAYLOAD["data"][0]["data"], "profile_data": profile}]}
+
+    quote = provider.parse_bankier_fund_payload("PIO52", payload)
+
+    assert quote.price == Decimal("54.0")
+    assert quote.previous_close == Decimal("53.06")
+
+
+def test_parse_payload_prefers_dated_series_over_undated_profile() -> None:
+    profile = {"currency": "PLN", "last_value": 54.0, "last_value_date": "soon"}
+    payload = {"data": [{"data": PAYLOAD["data"][0]["data"], "profile_data": profile}]}
+
+    quote = provider.parse_bankier_fund_payload("PIO52", payload)
+
+    assert quote.price == Decimal("53.06")
+    assert quote.previous_close == Decimal("52.44")
+
+
+def test_parse_payload_undated_profile_has_no_previous_close() -> None:
+    profile = {"currency": "PLN", "last_value": 54.0}
+    payload = {"data": [{"data": [], "profile_data": profile}]}
+
+    quote = provider.parse_bankier_fund_payload("PIO52", payload)
+
+    assert quote.price == Decimal("54.0")
+    assert quote.previous_close is None
+    assert quote.as_of is None
+
+
+def test_parse_payload_skips_invalid_points() -> None:
+    points = [
+        [1796943600000, 51.73],
+        [float("nan"), 99.0],
+        [1797202800000, -1],
+        [1797289200000, "NaN"],
+        [None, 60.0],
+        [10**400, 61.0],
+    ]
+    payload = {"data": [{"data": points, "profile_data": {"currency": "PLN"}}]}
+
+    quote = provider.parse_bankier_fund_payload("PIO52", payload)
+
+    assert quote.price == Decimal("51.73")
     assert quote.previous_close is None
 
 

@@ -7,6 +7,8 @@ from collections import defaultdict
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 import logging
+import math
+import re
 import time
 from typing import Any
 
@@ -429,28 +431,47 @@ class CoinGeckoClient:
 
 
 BANKIER_PROVIDER_PREFIX = "bankier:"
+_CURRENCY_CODE = re.compile(r"[A-Za-z]{3}")
+
+
+def has_bankier_prefix(provider_symbol: str | None) -> bool:
+    """True when the provider symbol is routed to bankier.pl, even with no symbol."""
+    return bool(provider_symbol) and provider_symbol.strip().lower().startswith(
+        BANKIER_PROVIDER_PREFIX
+    )
 
 
 def bankier_fund_symbol(provider_symbol: str | None) -> str | None:
     """Return the bankier.pl fund symbol from a ``bankier:<SYMBOL>`` provider symbol."""
-    if not provider_symbol:
-        return None
-    cleaned = provider_symbol.strip()
-    if not cleaned.lower().startswith(BANKIER_PROVIDER_PREFIX):
+    if not has_bankier_prefix(provider_symbol):
         return None
     # bankier.pl symbols are upper-case and the API is case-sensitive.
-    symbol = cleaned[len(BANKIER_PROVIDER_PREFIX):].strip().upper()
+    symbol = provider_symbol.strip()[len(BANKIER_PROVIDER_PREFIX):].strip().upper()
     return symbol or None
 
 
-def _bankier_timestamp_to_iso(value: Any) -> str | None:
-    """Convert a bankier.pl millisecond timestamp to an ISO 8601 string."""
-    if value in (None, ""):
+def _bankier_timestamp(value: Any) -> float | None:
+    """Return a bankier.pl millisecond timestamp, or None when it is not usable."""
+    if value in (None, "") or isinstance(value, bool):
         return None
     try:
-        return datetime.fromtimestamp(float(value) / 1000, tz=UTC).isoformat()
-    except (TypeError, ValueError, OverflowError, OSError):
+        timestamp = float(value)
+    except (TypeError, ValueError, OverflowError):
         return None
+    if not math.isfinite(timestamp) or timestamp <= 0:
+        return None
+    try:
+        datetime.fromtimestamp(timestamp / 1000, tz=UTC)
+    except (ValueError, OverflowError, OSError):
+        return None
+    return timestamp
+
+
+def _bankier_timestamp_to_iso(timestamp: float | None) -> str | None:
+    """Convert a validated bankier.pl millisecond timestamp to ISO 8601."""
+    if timestamp is None:
+        return None
+    return datetime.fromtimestamp(timestamp / 1000, tz=UTC).isoformat()
 
 
 def parse_bankier_fund_payload(symbol: str, payload: Any) -> MarketQuote:
@@ -459,6 +480,11 @@ def parse_bankier_fund_payload(symbol: str, payload: Any) -> MarketQuote:
     The payload holds the daily NAV series as ``[timestamp_ms, value]`` pairs
     plus a ``profile_data`` block with the latest valuation. Unknown symbols
     still return HTTP 200, just with empty data, so that case is an error here.
+
+    The newest dated valuation wins, whether it comes from the profile or the
+    series. The previous close is the latest NAV dated before it; when the
+    valuation has no usable date the previous close is left empty rather than
+    guessed. The currency is never assumed.
     """
     try:
         series = payload["data"][0]
@@ -469,38 +495,40 @@ def parse_bankier_fund_payload(symbol: str, payload: Any) -> MarketQuote:
     if not isinstance(profile, dict) or not isinstance(raw_points, list):
         raise MarketDataError(f"bankier.pl returned an invalid payload for '{symbol}'")
 
-    points: list[tuple[float, Decimal]] = []
+    valuations: dict[float, Decimal] = {}
     for point in raw_points:
         if not isinstance(point, (list, tuple)) or len(point) < 2:
             continue
+        timestamp = _bankier_timestamp(point[0])
         value = _finite_decimal(point[1])
-        try:
-            timestamp = float(point[0])
-        except (TypeError, ValueError):
+        if timestamp is None or value is None or value <= 0:
             continue
-        if value is not None:
-            points.append((timestamp, value))
-    points.sort(key=lambda item: item[0])
+        valuations[timestamp] = value
 
-    price = _finite_decimal(profile.get("last_value"))
-    price_timestamp = profile.get("last_value_date")
-    if price is None and points:
-        price_timestamp, price = points[-1]
-    if price is None or price <= 0:
+    profile_price = _finite_decimal(profile.get("last_value"))
+    if profile_price is not None and profile_price <= 0:
+        profile_price = None
+    profile_timestamp = _bankier_timestamp(profile.get("last_value_date"))
+    if profile_price is not None and profile_timestamp is not None:
+        # The profile is a dated valuation like any series point, and wins a tie.
+        valuations[profile_timestamp] = profile_price
+
+    ordered = sorted(valuations.items())
+    price_timestamp: float | None = None
+    previous_close: Decimal | None = None
+    if ordered:
+        price_timestamp, price = ordered[-1]
+        previous_close = ordered[-2][1] if len(ordered) >= 2 else None
+    elif profile_price is not None:
+        price = profile_price
+    else:
         raise MarketDataError(f"No bankier.pl fund valuation returned for '{symbol}'")
 
-    previous_close: Decimal | None = None
-    try:
-        cutoff = float(price_timestamp) if price_timestamp is not None else None
-    except (TypeError, ValueError):
-        cutoff = None
-    if cutoff is not None:
-        earlier = [value for timestamp, value in points if timestamp < cutoff]
-        previous_close = earlier[-1] if earlier else None
-    elif len(points) >= 2:
-        previous_close = points[-2][1]
+    currency = str(profile.get("currency") or "").strip()
+    if not _CURRENCY_CODE.fullmatch(currency):
+        raise MarketDataError(f"bankier.pl returned no fund currency for '{symbol}'")
+    currency = currency.upper()
 
-    currency = str(profile.get("currency") or "PLN").strip().upper()
     return MarketQuote(
         symbol=symbol,
         price=price,
@@ -533,7 +561,7 @@ class BankierFundClient:
         symbol = bankier_fund_symbol(asset.provider_symbol)
         if symbol is None:
             raise MarketDataError(
-                f"Asset '{asset.symbol}' has no bankier.pl provider symbol (expected 'bankier:<SYMBOL>')"
+                f"Asset '{asset.symbol}' has no bankier.pl fund symbol (expected 'bankier:<SYMBOL>')"
             )
         now = time.monotonic()
         cached = self._response_cache.get(symbol)
