@@ -111,7 +111,7 @@ Bagwatch currently supports three primary provider modes:
 - **Twelve Data** for stocks, ETFs, crypto, and FX with an API key
 - **Trading 212** for live prices of stocks and ETFs you currently hold in that account. FX comes from Yahoo Finance. Previous close and daily change come from Yahoo only when its symbol is that same listing
 
-Trading 212 cannot quote a ticker you do not hold, and it is not used for crypto. Any other asset is priced from Yahoo Finance, including when Trading 212 itself is unreachable. A fully sold position keeps its realized gain even if no current price is available. A `t212:` provider symbol only picks which held listing to use; it is ignored for the Yahoo Finance fallback.
+Trading 212 cannot quote a ticker you do not hold, and it is not used for crypto. Any other asset is priced from Yahoo Finance, including when Trading 212 itself is unreachable; `bankier:` funds still come from bankier.pl. A fully sold position keeps its realized gain even if no current price is available. A `t212:` provider symbol only picks which held listing to use; it is ignored for the Yahoo Finance fallback.
 
 For crypto, you can either:
 
