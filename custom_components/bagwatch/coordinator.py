@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+import dataclasses
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 import logging
@@ -30,6 +31,7 @@ from .const import (
     LEGACY_CRYPTO_PROVIDER_COINGECKO_THEN_TWELVE,
     LEGACY_CRYPTO_PROVIDER_TWELVE_ONLY,
     LEGACY_SUBENTRY_TYPE_POSITION,
+    PROVIDER_TRADING212,
     PROVIDER_TWELVE_DATA,
     PROVIDER_YAHOO_FINANCE,
     SUBENTRY_TYPE_TRANSACTION,
@@ -46,6 +48,7 @@ from .models import (
     build_portfolio_snapshot_from_transactions,
     group_transactions,
     major_currency,
+    net_quantity,
     parse_holdings_data,
     parse_holdings_text,
     parse_transactions_data,
@@ -54,10 +57,12 @@ from .provider import (
     BankierFundClient,
     CoinGeckoClient,
     MarketDataError,
+    Trading212Client,
     TwelveDataClient,
     YahooFinanceClient,
     has_bankier_prefix,
 )
+from .trading212 import add_day_stats, explicit_trading212_ticker, yahoo_listing_matches
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -85,6 +90,13 @@ def _is_rate_limit_error(err: MarketDataError) -> bool:
     return "api credits" in message or "current minute" in message or "rate limit" in message
 
 
+def _without_trading212_symbol(asset: AssetConfig) -> AssetConfig:
+    """Drop a t212: provider symbol, which Yahoo Finance cannot resolve."""
+    if explicit_trading212_ticker(asset.provider_symbol) is None:
+        return asset
+    return dataclasses.replace(asset, provider_symbol=None)
+
+
 def _normalize_crypto_price_provider(value: str | None) -> str:
     """Normalize legacy crypto provider strategy values."""
     normalized = (value or DEFAULT_CRYPTO_PRICE_PROVIDER).strip().lower()
@@ -107,6 +119,7 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
         twelve_data_client: TwelveDataClient,
         coingecko_client: CoinGeckoClient,
         yahoo_finance_client: YahooFinanceClient,
+        trading212_client: Trading212Client,
         bankier_fund_client: BankierFundClient,
     ) -> None:
         """Initialize the coordinator."""
@@ -114,6 +127,7 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
         self._twelve_data_client = twelve_data_client
         self._coingecko_client = coingecko_client
         self._yahoo_finance_client = yahoo_finance_client
+        self._trading212_client = trading212_client
         self._bankier_fund_client = bankier_fund_client
         self._portfolio_name = str(
             self._entry_value(CONF_PORTFOLIO_NAME, DEFAULT_PORTFOLIO_NAME)
@@ -249,8 +263,12 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
                 quotes = await self._async_fetch_quotes_for_assets(
                     [bundle.asset for bundle in bundles]
                 )
+                # A fully sold position has its gain in the ledger. Keep it
+                # when the current price is unknown, including after a restart.
                 bundles = [
-                    bundle for bundle in bundles if bundle.asset.key in quotes
+                    bundle
+                    for bundle in bundles
+                    if bundle.asset.key in quotes or net_quantity(bundle.transactions) == 0
                 ]
                 if not bundles:
                     _LOGGER.warning(
@@ -383,7 +401,7 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
         """Return the last known-good quote per asset, keyed by asset key."""
         if self.data is None:
             return {}
-        return {position.asset.key: position.quote for position in self.data.positions}
+        return {position.asset.key: position.quote for position in self.data.positions if position.quote is not None}
 
     async def _async_fetch_primary_quotes(
         self,
@@ -393,20 +411,24 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
         if not assets:
             return {}
 
+        results: list[Any]
         if self._provider == PROVIDER_TWELVE_DATA:
             tasks = [
                 self._twelve_data_client.async_get_quote(asset.to_provider_query())
                 for asset in assets
             ]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
         elif self._provider == PROVIDER_YAHOO_FINANCE:
             tasks = [
                 self._yahoo_finance_client.async_get_quote(asset)
                 for asset in assets
             ]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+        elif self._provider == PROVIDER_TRADING212:
+            results = await self._async_fetch_trading212_results(assets)
         else:
             raise MarketDataError(f"Unsupported provider configured: {self._provider}")
 
-        results = await asyncio.gather(*tasks, return_exceptions=True)
         return self._collect_quotes(assets, results)
 
     def _collect_quotes(
@@ -439,6 +461,108 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
 
         return quotes
 
+    async def _async_fetch_trading212_results(
+        self,
+        assets: list[AssetConfig],
+    ) -> list[MarketQuote | BaseException]:
+        """Return one quote or error per asset, in asset order.
+
+        Trading 212 only prices open positions. Assets it does not hold (fully
+        sold, held at another broker, crypto) are priced from Yahoo Finance,
+        which already supplies FX in this mode. Held assets keep the Trading
+        212 price. Previous close and day stats are copied from Yahoo only
+        when the Yahoo symbol is that same listing.
+
+        A failed positions request does not stop the Yahoo refresh, including
+        the first one. Assets that were already priced from Trading 212 keep
+        that price unless Yahoo is quoting the same listing. Everything else
+        uses the Yahoo quote, or the last known quote when Yahoo fails too.
+        """
+        t212_down = False
+        try:
+            held_quotes = await self._trading212_client.async_get_quotes(assets)
+        except MarketDataError as err:
+            _LOGGER.warning(
+                "Trading 212 positions request failed; refreshing quotes from Yahoo Finance: %s",
+                err,
+            )
+            held_quotes = {}
+            t212_down = True
+
+        if not t212_down:
+            unheld = [asset.display_name for asset in assets if asset.key not in held_quotes]
+            if unheld:
+                _LOGGER.debug(
+                    "No open Trading 212 position for %s; using Yahoo Finance",
+                    ", ".join(unheld),
+                )
+        yahoo_results = await asyncio.gather(
+            *(
+                self._yahoo_finance_client.async_get_quote(_without_trading212_symbol(asset))
+                for asset in assets
+            ),
+            return_exceptions=True,
+        )
+
+        results: list[MarketQuote | BaseException] = []
+        for asset, yahoo_result in zip(assets, yahoo_results, strict=True):
+            held_quote = held_quotes.get(asset.key)
+            if held_quote is None:
+                if t212_down:
+                    previous = self._previous_quotes().get(asset.key)
+                    if (
+                        previous is not None
+                        and previous.exchange == "Trading 212"
+                        and (
+                            isinstance(yahoo_result, BaseException)
+                            or not yahoo_listing_matches(asset, previous.symbol)
+                        )
+                    ):
+                        results.append(previous)
+                        continue
+                if isinstance(yahoo_result, Exception):
+                    yahoo_result = MarketDataError(
+                        f"no open Trading 212 position and Yahoo Finance failed: {yahoo_result}"
+                    )
+                results.append(yahoo_result)
+                continue
+
+            if isinstance(yahoo_result, BaseException):
+                _LOGGER.debug(
+                    "No Yahoo Finance day stats for '%s': %s",
+                    asset.display_name,
+                    yahoo_result,
+                )
+                results.append(held_quote)
+                continue
+
+            if not yahoo_listing_matches(asset, held_quote.symbol):
+                _LOGGER.debug(
+                    "Yahoo Finance quote for '%s' is not confirmed to be Trading 212 "
+                    "listing %s; daily change left empty",
+                    asset.display_name,
+                    held_quote.symbol,
+                )
+                results.append(held_quote)
+                continue
+
+            enriched = add_day_stats(held_quote, yahoo_result)
+            if enriched is None:
+                _LOGGER.debug(
+                    "Yahoo Finance quote for '%s' (%s %s, previous close %s) does not match "
+                    "the Trading 212 listing (%s %s); daily change unavailable",
+                    asset.display_name,
+                    yahoo_result.price,
+                    yahoo_result.currency,
+                    yahoo_result.previous_close,
+                    held_quote.price,
+                    held_quote.currency,
+                )
+                enriched = held_quote
+            results.append(enriched)
+
+        return results
+
     async def _async_fetch_quotes_for_holdings(
         self,
         holdings: list[HoldingConfig],
@@ -459,9 +583,9 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
         pairs_to_fetch: set[tuple[str, str]] = set()
 
         for bundle in bundles:
-            quote_currency = quotes[bundle.asset.key].currency.upper()
-            if quote_currency != self._base_currency:
-                pairs_to_fetch.add((quote_currency, self._base_currency))
+            quote = quotes.get(bundle.asset.key)
+            if quote is not None and quote.currency.upper() != self._base_currency:
+                pairs_to_fetch.add((quote.currency.upper(), self._base_currency))
 
             for transaction in bundle.transactions:
                 if transaction.currency != self._base_currency:
@@ -546,7 +670,7 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
                 source_currency,
                 target_currency,
             )
-        if self._provider == PROVIDER_YAHOO_FINANCE:
+        if self._provider in (PROVIDER_YAHOO_FINANCE, PROVIDER_TRADING212):
             return await self._yahoo_finance_client.async_get_exchange_rate(
                 source_currency,
                 target_currency,

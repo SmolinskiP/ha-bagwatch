@@ -483,3 +483,46 @@ def test_daily_change_for_legacy_holdings() -> None:
     assert snapshot.positions[1].daily_value_change_base is None
     assert snapshot.daily_value_change_base == Decimal("50")
     assert snapshot.daily_change_pct == Decimal("10")
+
+
+def test_closed_position_keeps_realized_gain_without_a_quote() -> None:
+    """A sold position stays in the totals when its current price is unknown."""
+    transactions = parse_transactions_data(
+        [
+            {
+                "symbol": "XYZ",
+                "asset_type": "stock",
+                "transaction_type": "buy",
+                "quantity": "1",
+                "unit_price": "100",
+                "currency": "USD",
+                "trade_date": "2026-01-10",
+            },
+            {
+                "symbol": "XYZ",
+                "asset_type": "stock",
+                "transaction_type": "sell",
+                "quantity": "1",
+                "unit_price": "175",
+                "currency": "USD",
+                "trade_date": "2026-02-10",
+            },
+        ]
+    )
+    snapshot = build_portfolio_snapshot_from_transactions(
+        name="Sold",
+        base_currency="USD",
+        bundles=group_transactions(transactions),
+        quotes={},
+        fx_rates={("USD", "USD"): Decimal("1")},
+    )
+    assert len(snapshot.positions) == 1
+    position = snapshot.positions[0]
+    assert position.quote is None
+    assert position.is_closed
+    assert position.quantity == 0
+    assert position.market_value_base == 0
+    assert position.realized_gain_base == Decimal("75")
+    assert snapshot.realized_gain_base == Decimal("75")
+    assert snapshot.market_value_base == 0
+    assert snapshot.open_positions_count == 0
