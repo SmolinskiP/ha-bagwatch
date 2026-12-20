@@ -11,14 +11,17 @@ be unit-tested outside of HA.
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
+import re
 from typing import Any
 
 from .models import AssetConfig, MarketQuote, major_currency
 
 
 T212_PROVIDER_PREFIXES = ("t212:", "trading212:")
+_CURRENCY_CODE = re.compile(r"[A-Za-z]{3}")
 
 # A reference previous close is trusted only within this range of the Trading
 # 212 price. Outside it the two quotes are not the same listing or unit (pence
@@ -62,6 +65,7 @@ _EXCHANGE_SUFFIXES = frozenset(_SUFFIX_HINTS) | _EUROPEAN_EXCHANGE_SUFFIXES
 # exchange letter known for sure; other lowercase letters are still stripped
 # from the symbol but do not identify an exchange.
 _SUFFIX_EXCHANGE_LETTERS: dict[str, str] = {"UK": "l", "L": "l"}
+_SUFFIXES_WITH_KNOWN_T212_FORMAT = frozenset({"US"}) | frozenset(_SUFFIX_EXCHANGE_LETTERS)
 
 
 @dataclass(slots=True, frozen=True)
@@ -105,7 +109,7 @@ def parse_instrument(raw: Any) -> dict[str, str] | None:
         "name": _text(raw.get("name")) or "",
         "short_name": _text(raw.get("shortName") or raw.get("short_name")) or "",
         "isin": _text(raw.get("isin")) or "",
-        "currency": _text(raw.get("currencyCode") or raw.get("currency")) or "",
+        "currency": _currency_code(raw.get("currencyCode"), raw.get("currency")),
         "type": _text(raw.get("type") or raw.get("instrumentType")) or "",
     }
 
@@ -134,9 +138,14 @@ def parse_position(
         return None
 
     currency = (
-        _text(nested.get("currency") or nested.get("currencyCode"))
-        or _text(raw.get("currency") or raw.get("currencyCode"))
-        or _text(meta.get("currency"))
+        _currency_code(
+            nested.get("currency"),
+            nested.get("currencyCode"),
+            raw.get("currency"),
+            raw.get("currencyCode"),
+            meta.get("currency"),
+        )
+        or None
     )
     name = _text(nested.get("name") or raw.get("name") or meta.get("name"))
     short_name = _text(
@@ -213,8 +222,30 @@ def remember_currencies(
 def match_position(
     asset: AssetConfig,
     positions: list[Trading212Position],
+    trade_currencies: frozenset[str] | None = None,
 ) -> Trading212Position | None:
-    """Match a Bagwatch asset to a held Trading 212 position."""
+    """Match a Bagwatch asset to a held Trading 212 position.
+
+    ``trade_currencies`` are the major currencies of the asset's own trades.
+    When they are known, a listing quoted in none of them is not the asset
+    (SHEL bought in USD is the NYSE ADR, not SHELl_EQ in London). An explicit
+    ``t212:`` ticker is the user's choice and skips that check.
+    """
+    match = _match(asset, positions, trade_currencies)
+    return match[0] if match else None
+
+
+def _match(
+    asset: AssetConfig,
+    positions: list[Trading212Position],
+    trade_currencies: frozenset[str] | None,
+) -> tuple[Trading212Position, bool] | None:
+    """Return the matched position and whether the match is certain.
+
+    A match is certain for an explicit ``t212:`` ticker, the exact T212
+    ticker as the symbol, or an exchange suffix seen on the ticker. Anything
+    else is inferred from the symbol alone.
+    """
     if not positions:
         return None
 
@@ -222,20 +253,34 @@ def match_position(
 
     explicit = explicit_trading212_ticker(asset.provider_symbol)
     if explicit:
-        return by_ticker.get(explicit.upper())
+        position = by_ticker.get(explicit.upper())
+        return (position, True) if position else None
 
     # A stock can share a ticker with a coin. Crypto is priced by Yahoo or
     # CoinGecko, not by whichever equity happens to have the same symbol.
     if asset.asset_type == "crypto":
         return None
 
+    match = _match_listing(asset, positions, by_ticker, trade_currencies)
+    if match is None or not _currency_agrees(match[0], trade_currencies):
+        return None
+    return match
+
+
+def _match_listing(
+    asset: AssetConfig,
+    positions: list[Trading212Position],
+    by_ticker: dict[str, Trading212Position],
+    trade_currencies: frozenset[str] | None,
+) -> tuple[Trading212Position, bool] | None:
+    """Pick the held listing for a symbol, before the currency check."""
     symbol = asset.symbol.strip()
     if not symbol:
         return None
 
     direct = by_ticker.get(symbol.upper())
     if direct is not None:
-        return direct
+        return direct, True
 
     core, suffix = _split_symbol(symbol)
     candidates = [
@@ -255,7 +300,24 @@ def match_position(
             for position in candidates
             if _ticker_matches_suffix(position.ticker, suffix)
         ]
-        return hinted[0] if len(hinted) == 1 else None
+        if hinted:
+            return (hinted[0], True) if len(hinted) == 1 else None
+        # Trading 212 marks most European listings with an undocumented
+        # lowercase letter (ASMLa_EQ, SAPd_EQ), so the suffix cannot be seen
+        # on them. Such a listing is accepted only when it is the one listing
+        # without another exchange's marker and it trades in a currency of
+        # the asset's own trades.
+        # US listings always carry _US_ and London ones the letter l, so for
+        # those suffixes any other listing is certainly another exchange.
+        if not trade_currencies or suffix in _SUFFIXES_WITH_KNOWN_T212_FORMAT:
+            return None
+        unmarked = [
+            position
+            for position in candidates
+            if _ticker_parts(position.ticker)[1] is not None
+            and not _ticker_has_known_exchange(position.ticker)
+        ]
+        return (unmarked[0], False) if len(unmarked) == 1 else None
 
     # Other European suffixes cannot be confirmed on a ticker, but a listing
     # that carries another known exchange marker is certainly not it. ENI.MI
@@ -272,9 +334,26 @@ def match_position(
         ]
 
     if len(candidates) == 1:
-        return candidates[0]
+        return candidates[0], False
 
     return None
+
+
+def _currency_agrees(
+    position: Trading212Position,
+    trade_currencies: frozenset[str] | None,
+) -> bool:
+    """True unless the listing's currency is known and none of the asset's trades use it."""
+    if not trade_currencies or not position.currency:
+        return True
+    return major_currency(position.currency)[0] in trade_currencies
+
+
+def trade_currency_set(currencies: Iterable[str | None]) -> frozenset[str]:
+    """Normalize trade currencies to major units (GBX and GBp count as GBP)."""
+    return frozenset(
+        major_currency(currency)[0] for currency in currencies if currency and currency.strip()
+    )
 
 
 def position_to_quote(position: Trading212Position) -> MarketQuote | None:
@@ -344,17 +423,33 @@ def yahoo_listing_matches(asset: AssetConfig, ticker: str) -> bool:
 def quotes_for_assets(
     assets: list[AssetConfig],
     positions: list[Trading212Position],
+    trade_currencies: Mapping[str, frozenset[str]] | None = None,
 ) -> dict[str, MarketQuote]:
     """Return quotes for assets that match a currently held T212 position."""
+    currencies = trade_currencies or {}
+    claims: dict[str, list[tuple[str, bool]]] = {}
     quotes: dict[str, MarketQuote] = {}
     for asset in assets:
-        position = match_position(asset, positions)
-        if position is None:
+        match = _match(asset, positions, currencies.get(asset.key))
+        if match is None:
             continue
+        position, certain = match
         quote = position_to_quote(position)
         if quote is None:
             continue
+        claims.setdefault(position.ticker.upper(), []).append((asset.key, certain))
         quotes[asset.key] = quote
+    # A held listing is one asset. A certain match (t212:, the exact ticker,
+    # a suffix seen on it) keeps the listing and inferred matches give way.
+    # When only inferred matches share it (ASML.AS and ASML.DE on ASMLa_EQ),
+    # nothing tells which asset it is, so none takes the Trading 212 price.
+    for asset_claims in claims.values():
+        if len(asset_claims) < 2:
+            continue
+        any_certain = any(certain for _, certain in asset_claims)
+        for key, certain in asset_claims:
+            if not (any_certain and certain):
+                del quotes[key]
     return quotes
 
 
@@ -458,6 +553,14 @@ def _as_list(payload: Any) -> list[Any]:
         if payload.get("ticker") or payload.get("instrument"):
             return [payload]
     return []
+
+
+def _currency_code(*values: Any) -> str:
+    """The first value that is a three-letter currency code (GBX and GBp included), or ""."""
+    for value in values:
+        if isinstance(value, str) and _CURRENCY_CODE.fullmatch(value.strip()):
+            return value.strip()
+    return ""
 
 
 def _text(value: Any) -> str | None:

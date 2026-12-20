@@ -321,6 +321,29 @@ def _normalize_basic_input(
     }
 
 
+_T212_CONNECTION_KEYS = (
+    CONF_PROVIDER,
+    CONF_T212_API_KEY,
+    CONF_T212_API_SECRET,
+    CONF_T212_ENVIRONMENT,
+)
+
+
+def _trading212_settings_changed(
+    settings: dict[str, Any],
+    existing: dict[str, Any],
+) -> bool:
+    """True when a setting that decides how Trading 212 is reached changed.
+
+    Editing the refresh interval or the portfolio name must not depend on
+    Trading 212 being reachable at that moment.
+    """
+    return any(
+        str(settings.get(key) or "") != str(existing.get(key) or "")
+        for key in _T212_CONNECTION_KEYS
+    )
+
+
 async def _async_trading212_error(
     hass: HomeAssistant,
     settings: dict[str, Any],
@@ -511,12 +534,25 @@ class BagwatchOptionsFlow(OptionsFlow):
 
         defaults = {**self.config_entry.data, **self.config_entry.options}
         if user_input is not None:
+            # The secret field comes back empty after any error, so the last
+            # secret typed in this form is kept for the next attempt.
+            typed = str(user_input.get(CONF_T212_API_SECRET, "")).strip()
+            if typed:
+                self._typed_t212_secret = typed
+            typed_secret = getattr(self, "_typed_t212_secret", None)
+            existing = (
+                {**defaults, CONF_T212_API_SECRET: typed_secret} if typed_secret else defaults
+            )
             try:
-                normalized = _normalize_basic_input(user_input, existing=defaults)
+                normalized = _normalize_basic_input(user_input, existing=existing)
             except PortfolioValidationError:
                 errors["base"] = "invalid_configuration"
             else:
-                t212_error = await _async_trading212_error(self.hass, normalized)
+                t212_error = (
+                    await _async_trading212_error(self.hass, normalized)
+                    if _trading212_settings_changed(normalized, defaults)
+                    else None
+                )
                 if t212_error is not None:
                     errors["base"] = t212_error
                 else:
@@ -524,7 +560,9 @@ class BagwatchOptionsFlow(OptionsFlow):
 
         return self.async_show_form(
             step_id="init",
-            data_schema=_basic_schema(defaults),
+            # Keep what was typed when the form comes back with an error. The
+            # secret field always starts empty and keeps the stored secret.
+            data_schema=_basic_schema({**defaults, **(user_input or {})}),
             errors=errors,
         )
 

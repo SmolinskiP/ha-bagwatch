@@ -522,3 +522,90 @@ def test_day_stats_require_the_same_listing() -> None:
     assert not yahoo_listing_matches(_asset("ASML.AS"), german.ticker)
     assert yahoo_listing_matches(_asset("ASML", provider_symbol="yf:ASML.DE"), german.ticker)
     assert not yahoo_listing_matches(_asset("ENI.MI"), _held("ENIm_EQ")[0].ticker)
+
+
+USD = frozenset({"USD"})
+EUR = frozenset({"EUR"})
+GBP = frozenset({"GBP"})
+
+
+def test_bare_symbol_rejects_a_listing_in_another_trade_currency() -> None:
+    """SHEL bought in USD is the NYSE ADR, not the only held London listing."""
+    london = _held("SHELl_EQ", currency="GBX")
+    assert match_position(_asset("SHEL"), london, USD) is None
+    assert match_position(_asset("SHEL"), london, GBP).ticker == "SHELl_EQ"
+    # Without trade currencies the old behaviour stays.
+    assert match_position(_asset("SHEL"), london).ticker == "SHELl_EQ"
+
+
+def test_explicit_ticker_skips_the_currency_check() -> None:
+    london = _held("SHELl_EQ", currency="GBX")
+    asset = _asset("SHEL", provider_symbol="t212:SHELl_EQ")
+    assert match_position(asset, london, USD).ticker == "SHELl_EQ"
+
+
+def test_verifiable_suffix_accepts_an_unknown_exchange_letter_in_the_trade_currency() -> None:
+    """ASMLa_EQ carries no documented exchange marker, so the currency decides."""
+    held = _held("ASMLa_EQ", currency="EUR")
+    assert match_position(_asset("ASML.AS"), held, EUR).ticker == "ASMLa_EQ"
+    assert match_position(_asset("SAP.DE"), _held("SAPd_EQ", currency="EUR"), EUR).ticker == "SAPd_EQ"
+    # Unknown trade currencies or another currency: no match.
+    assert match_position(_asset("ASML.AS"), held) is None
+    assert match_position(_asset("ASML.AS"), held, USD) is None
+
+
+def test_verifiable_suffix_never_takes_a_listing_on_another_known_exchange() -> None:
+    assert match_position(_asset("ASML.AS"), _held("ASML_US_EQ", currency="EUR"), EUR) is None
+    assert match_position(_asset("BP.L"), _held("BPd_EQ", "BP_US_EQ", currency="GBP"), GBP) is None
+    assert match_position(_asset("ASML.AS"), _held("ASMLa_EQ", "ASMLd_EQ", currency="EUR"), EUR) is None
+
+
+def test_unknown_exchange_letter_gets_no_day_stats() -> None:
+    """The price may come from ASMLa_EQ, but Yahoo's close is not confirmed to be that listing."""
+    assert not yahoo_listing_matches(_asset("ASML.AS"), "ASMLa_EQ")
+
+
+def test_quotes_for_assets_uses_trade_currencies_by_asset_key() -> None:
+    held = _held("SHELl_EQ", currency="GBX")
+    assert quotes_for_assets([_asset("SHEL")], held, {"SHEL": USD}) == {}
+    assert set(quotes_for_assets([_asset("SHEL")], held, {"SHEL": GBP})) == {"SHEL"}
+
+
+def test_trade_currency_set_uses_major_units() -> None:
+    assert T212.trade_currency_set(["GBX", "GBp", "usd", None, " "]) == frozenset({"GBP", "USD"})
+
+
+def test_known_format_suffix_rejects_an_unknown_exchange_letter() -> None:
+    """US tickers carry _US_ and London ones l, so another letter is another exchange."""
+    assert match_position(_asset("BP.L"), _held("BPd_EQ", currency="GBP"), GBP) is None
+    assert match_position(_asset("AAPL.US"), _held("AAPLd_EQ", currency="USD"), USD) is None
+
+
+def test_one_held_listing_prices_at_most_one_asset() -> None:
+    """ASML.AS and ASML.DE cannot both be the one held ASMLa_EQ."""
+    held = _held("ASMLa_EQ", currency="EUR")
+    assets = [_asset("ASML.AS"), _asset("ASML.DE")]
+    assert quotes_for_assets(assets, held, {"ASML.AS": EUR, "ASML.DE": EUR}) == {}
+    assert set(quotes_for_assets([_asset("ASML.AS")], held, {"ASML.AS": EUR})) == {"ASML.AS"}
+
+
+def test_certain_match_keeps_the_listing_over_an_inferred_one() -> None:
+    held = _held("AAPL_US_EQ")
+    explicit = _asset("APPLE", provider_symbol="t212:AAPL_US_EQ")
+    assert set(quotes_for_assets([_asset("AAPL"), explicit], held)) == {"APPLE"}
+    assert set(quotes_for_assets([_asset("AAPL"), _asset("AAPL_US_EQ")], held)) == {"AAPL_US_EQ"}
+    assert set(quotes_for_assets([_asset("AAPL"), _asset("AAPL.US")], held)) == {"AAPL.US"}
+
+
+def test_malformed_currency_is_not_a_currency() -> None:
+    positions = parse_positions(
+        [{"ticker": "SHELl_EQ", "currentPrice": 2700, "currency": {"code": "GBX"}}],
+        [parse_instrument({"ticker": "SHELl_EQ", "currencyCode": "GBX"})],
+    )
+    assert positions[0].currency == "GBX"
+    assert parse_instrument({"ticker": "X_US_EQ", "currencyCode": {"a": 1}})["currency"] == ""
+    assert parse_instrument({"ticker": "X_US_EQ", "currencyCode": "US Dollar"})["currency"] == ""
+    # A malformed field does not hide a valid one next to it.
+    both = {"ticker": "X_LSE_EQ", "currency": "British pence", "currencyCode": "GBX"}
+    assert parse_instrument(both)["currency"] == "GBX"
+    assert parse_positions([{**both, "currentPrice": 100}])[0].currency == "GBX"

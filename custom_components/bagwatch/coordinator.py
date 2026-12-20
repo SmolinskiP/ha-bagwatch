@@ -62,7 +62,12 @@ from .provider import (
     YahooFinanceClient,
     has_bankier_prefix,
 )
-from .trading212 import add_day_stats, explicit_trading212_ticker, yahoo_listing_matches
+from .trading212 import (
+    add_day_stats,
+    explicit_trading212_ticker,
+    trade_currency_set,
+    yahoo_listing_matches,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -128,6 +133,12 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
         self._coingecko_client = coingecko_client
         self._yahoo_finance_client = yahoo_finance_client
         self._trading212_client = trading212_client
+        # Major currencies of each asset's trades, by asset key, so Trading 212
+        # does not take a listing in another currency for the asset.
+        self._trade_currencies: dict[str, frozenset[str]] = {}
+        # Fully sold assets need no Trading 212 price and must not compete with
+        # an open asset for the same held listing.
+        self._closed_asset_keys: frozenset[str] = frozenset()
         self._bankier_fund_client = bankier_fund_client
         self._portfolio_name = str(
             self._entry_value(CONF_PORTFOLIO_NAME, DEFAULT_PORTFOLIO_NAME)
@@ -260,6 +271,17 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
 
             if transactions:
                 bundles = group_transactions(transactions)
+                self._trade_currencies = {
+                    bundle.asset.key: trade_currency_set(
+                        transaction.currency for transaction in bundle.transactions
+                    )
+                    for bundle in bundles
+                }
+                self._closed_asset_keys = frozenset(
+                    bundle.asset.key
+                    for bundle in bundles
+                    if net_quantity(bundle.transactions) == 0
+                )
                 quotes = await self._async_fetch_quotes_for_assets(
                     [bundle.asset for bundle in bundles]
                 )
@@ -288,6 +310,13 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
                 )
 
             if legacy_holdings:
+                # Only the buy currency describes the listing; a cost basis is
+                # often recorded in the base currency.
+                self._trade_currencies = {
+                    holding.key: trade_currency_set((holding.buy_currency,))
+                    for holding in legacy_holdings
+                }
+                self._closed_asset_keys = frozenset()
                 quotes = await self._async_fetch_quotes_for_holdings(legacy_holdings)
                 legacy_holdings = [
                     holding for holding in legacy_holdings if holding.key in quotes
@@ -478,16 +507,42 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
         that price unless Yahoo is quoting the same listing. Everything else
         uses the Yahoo quote, or the last known quote when Yahoo fails too.
         """
+        # Yahoo runs alongside Trading 212, so a slow Trading 212 does not hold
+        # back the quotes Yahoo would supply anyway.
+        t212_result, yahoo_results = await asyncio.gather(
+            self._trading212_client.async_get_quotes(
+                [asset for asset in assets if asset.key not in self._closed_asset_keys],
+                self._trade_currencies,
+            ),
+            asyncio.gather(
+                *(
+                    self._yahoo_finance_client.async_get_quote(_without_trading212_symbol(asset))
+                    for asset in assets
+                ),
+                return_exceptions=True,
+            ),
+            return_exceptions=True,
+        )
+        if isinstance(yahoo_results, BaseException):
+            raise yahoo_results
+        # Per-asset Yahoo errors are expected and handled below; a cancellation
+        # is not an error result and must stop the refresh.
+        for yahoo_result in yahoo_results:
+            if isinstance(yahoo_result, BaseException) and not isinstance(yahoo_result, Exception):
+                raise yahoo_result
+
         t212_down = False
-        try:
-            held_quotes = await self._trading212_client.async_get_quotes(assets)
-        except MarketDataError as err:
+        if isinstance(t212_result, MarketDataError):
             _LOGGER.warning(
                 "Trading 212 positions request failed; refreshing quotes from Yahoo Finance: %s",
-                err,
+                t212_result,
             )
-            held_quotes = {}
+            held_quotes: dict[str, MarketQuote] = {}
             t212_down = True
+        elif isinstance(t212_result, BaseException):
+            raise t212_result
+        else:
+            held_quotes = t212_result
 
         if not t212_down:
             unheld = [asset.display_name for asset in assets if asset.key not in held_quotes]
@@ -496,19 +551,12 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
                     "No open Trading 212 position for %s; using Yahoo Finance",
                     ", ".join(unheld),
                 )
-        yahoo_results = await asyncio.gather(
-            *(
-                self._yahoo_finance_client.async_get_quote(_without_trading212_symbol(asset))
-                for asset in assets
-            ),
-            return_exceptions=True,
-        )
 
         results: list[MarketQuote | BaseException] = []
         for asset, yahoo_result in zip(assets, yahoo_results, strict=True):
             held_quote = held_quotes.get(asset.key)
             if held_quote is None:
-                if t212_down:
+                if t212_down and asset.key not in self._closed_asset_keys:
                     previous = self._previous_quotes().get(asset.key)
                     if (
                         previous is not None
