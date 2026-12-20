@@ -46,9 +46,9 @@ _SUFFIX_HINTS: dict[str, tuple[str, ...]] = {
 # format for them is not documented, so they only separate the exchange from
 # the symbol (ENI.MI -> ENI) and cannot pick between two held listings.
 # Prague (.PR) is left out because .PR also marks preferred shares.
-_EUROPEAN_EXCHANGE_SUFFIXES = frozenset(
+_GERMAN_REGIONAL_SUFFIXES = frozenset({"F", "BE", "DU", "HM", "HA", "MU", "SG"})
+_EUROPEAN_EXCHANGE_SUFFIXES = _GERMAN_REGIONAL_SUFFIXES | frozenset(
     {
-        "F", "BE", "DU", "HM", "HA", "MU", "SG",  # German regional exchanges
         "BR", "LS", "IR", "MI", "MC", "VI",  # Brussels, Lisbon, Dublin, Milan, Madrid, Vienna
         "ST", "CO", "HE", "OL", "IC",  # Stockholm, Copenhagen, Helsinki, Oslo, Iceland
         "AT", "BD", "TL", "RG", "VS",  # Athens, Budapest, Tallinn, Riga, Vilnius
@@ -257,6 +257,20 @@ def match_position(
         ]
         return hinted[0] if len(hinted) == 1 else None
 
+    # Other European suffixes cannot be confirmed on a ticker, but a listing
+    # that carries another known exchange marker is certainly not it. ENI.MI
+    # must not take the price of ENI_US_EQ, a US ADR in another unit.
+    if suffix:
+        candidates = [
+            position
+            for position in candidates
+            if not _ticker_has_known_exchange(position.ticker)
+            or (
+                suffix in _GERMAN_REGIONAL_SUFFIXES
+                and _ticker_matches_suffix(position.ticker, "DE")
+            )
+        ]
+
     if len(candidates) == 1:
         return candidates[0]
 
@@ -425,6 +439,11 @@ def _ticker_matches_suffix(ticker: str, suffix: str) -> bool:
         return True
     letter = _SUFFIX_EXCHANGE_LETTERS.get(suffix)
     return letter is not None and _ticker_parts(ticker)[1] == letter
+
+
+def _ticker_has_known_exchange(ticker: str) -> bool:
+    """True when a T212 ticker carries the marker of an exchange listed in _SUFFIX_HINTS."""
+    return any(_ticker_matches_suffix(ticker, suffix) for suffix in _SUFFIX_HINTS)
 
 
 def _as_list(payload: Any) -> list[Any]:

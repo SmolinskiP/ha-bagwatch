@@ -464,8 +464,30 @@ def test_symbol_separators_are_ignored() -> None:
 
 
 def test_european_suffix_cannot_pick_between_listings() -> None:
-    """With an undocumented exchange letter, two held listings stay ambiguous."""
-    assert match_position(_asset("ENI.MI"), _held("ENIm_EQ", "ENI_US_EQ")) is None
+    """With undocumented exchange letters, two held listings stay ambiguous."""
+    assert match_position(_asset("ENI.MI"), _held("ENIm_EQ", "ENIx_EQ")) is None
+    # A listing on a known other exchange is ruled out, which leaves one.
+    assert match_position(_asset("ENI.MI"), _held("ENIm_EQ", "ENI_US_EQ")).ticker == "ENIm_EQ"
+
+
+def test_european_suffix_rejects_a_listing_on_another_known_exchange() -> None:
+    """ENI.MI must not take the price of the only held listing when it is a US ADR."""
+    assert match_position(_asset("ENI.MI"), _held("ENI_US_EQ")) is None
+    assert match_position(_asset("NESN.SW"), _held("NESNl_EQ")) is None
+    assert match_position(_asset("NOKIA.HE"), _held("NOKIA_US_EQ")) is None
+    assert match_position(_asset("SAP.F"), _held("SAP_US_EQ")) is None
+    # A German regional suffix still accepts a German listing.
+    assert match_position(_asset("SAP.F"), _held("SAP_DE_EQ")).ticker == "SAP_DE_EQ"
+    assert match_position(_asset("ENI"), _held("ENI_US_EQ")).ticker == "ENI_US_EQ"
+
+
+def test_european_suffix_rejects_a_short_name_match_on_another_exchange() -> None:
+    """A short-name match is still the wrong listing when the ticker is US."""
+    positions = parse_positions(
+        [{"ticker": "NVO_US_EQ", "currentPrice": 60, "currency": "USD"}],
+        [parse_instrument({"ticker": "NVO_US_EQ", "shortName": "NOVO-B"})],
+    )
+    assert match_position(_asset("NOVO-B.CO"), positions) is None
 
 
 def test_preferred_share_suffix_is_not_an_exchange() -> None:

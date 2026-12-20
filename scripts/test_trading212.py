@@ -17,7 +17,7 @@ import argparse
 import base64
 import json
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from _env import get_env, require_env
 
@@ -27,10 +27,20 @@ def _auth_header(api_key: str, api_secret: str) -> str:
     return f"Basic {token}"
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    """Never follow a redirect, which would forward the Authorization header."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = build_opener(_NoRedirect)
+
+
 def _get_json(url: str, api_key: str, api_secret: str, *, allow_404: bool = False):
     request = Request(url, headers={"Authorization": _auth_header(api_key, api_secret)})
     try:
-        with urlopen(request, timeout=30) as response:
+        with _OPENER.open(request, timeout=30) as response:
             return json.loads(response.read().decode("utf-8"))
     except HTTPError as err:
         if allow_404 and err.code == 404:

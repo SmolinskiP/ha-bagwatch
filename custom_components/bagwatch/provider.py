@@ -968,7 +968,13 @@ class Trading212Client:
                 async with self._session.get(
                     f"{self._base_url}/{endpoint}",
                     auth=BasicAuth(self._api_key, self._api_secret),
+                    allow_redirects=False,
                 ) as response:
+                    if 300 <= response.status < 400:
+                        raise MarketDataError(
+                            f"Trading 212 endpoint '{endpoint}' answered with a redirect "
+                            f"(HTTP {response.status}), which is not followed"
+                        )
                     if response.status == 429:
                         raise Trading212RateLimitError(
                             f"Trading 212 rate limit on endpoint '{endpoint}'"
@@ -978,10 +984,8 @@ class Trading212Client:
                             "Trading 212 rejected the API key and secret"
                         )
                     if response.status == 403:
-                        detail = (await response.text()).strip()[:200]
                         raise Trading212AuthError(
-                            f"Trading 212 API key lacks a permission for '{endpoint}'"
-                            + (f": {detail}" if detail else "")
+                            f"Trading 212 API key lacks a permission for '{endpoint}' (HTTP 403)"
                         )
                     if response.status == 404:
                         raise MarketDataError(
