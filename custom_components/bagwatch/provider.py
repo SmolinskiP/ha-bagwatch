@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 import logging
@@ -974,6 +975,24 @@ class Trading212AuthError(MarketDataError):
 class Trading212RateLimitError(MarketDataError):
     """Trading 212 answered 429 for the account's per-endpoint rate limit."""
 
+    def __init__(self, message: str, retry_after: float | None = None) -> None:
+        """Keep the seconds left until the limit resets, when Trading 212 said."""
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+def _t212_retry_after(reset_header: str | None) -> float | None:
+    """Seconds until ``x-ratelimit-reset``, a Unix timestamp, or None when absent."""
+    if not reset_header:
+        return None
+    try:
+        reset_at = float(reset_header)
+    except ValueError:
+        return None
+    if not math.isfinite(reset_at):
+        return None
+    return max(0.0, reset_at - time.time())
+
 
 class Trading212Client:
     """Held-position quotes from the Trading 212 public API.
@@ -987,11 +1006,18 @@ class Trading212Client:
     _LIVE_BASE_URL = "https://live.trading212.com/api/v0"
     _DEMO_BASE_URL = "https://demo.trading212.com/api/v0"
     _INSTRUMENTS_TTL_SECONDS = 3600.0
+    # /equity/metadata/instruments allows 1 request per 50 seconds. After a
+    # failure the last good metadata is kept and the endpoint is left alone
+    # for at least this long.
+    _INSTRUMENTS_RETRY_SECONDS = 60.0
     _POSITIONS_TTL_SECONDS = 2.0
     # /equity/positions allows 1 request per second per account. One retry
-    # after this pause covers a refresh that lands right after another call,
-    # such as the credential check made when the settings are saved.
+    # covers a refresh that lands right after another call, such as the
+    # credential check made when the settings are saved. It waits until
+    # x-ratelimit-reset, or this long when the header is missing, and gives
+    # up at once when the reset is further away than the longest wait.
     _RATE_LIMIT_RETRY_SECONDS = 1.5
+    _RATE_LIMIT_MAX_WAIT_SECONDS = 5.0
     # Documented positions endpoint first; /equity/portfolio is the older,
     # undocumented one, kept as a fallback for accounts where it still answers.
     _POSITIONS_ENDPOINTS = ("equity/positions", "equity/portfolio")
@@ -1012,15 +1038,33 @@ class Trading212Client:
             self._DEMO_BASE_URL if env == "demo" else self._LIVE_BASE_URL
         )
         self._instruments_cache: tuple[float, list[dict[str, str]]] | None = None
+        self._instruments_retry_at: float | None = None
         self._positions_cache: tuple[float, Any] | None = None
         self._known_currencies: dict[str, str] = {}
 
-    async def async_get_quotes(self, assets: list[AssetConfig]) -> dict[str, MarketQuote]:
-        """Return quotes for assets that are currently held on Trading 212."""
+    async def async_get_quotes(
+        self,
+        assets: list[AssetConfig],
+        trade_currencies: Mapping[str, frozenset[str]] | None = None,
+    ) -> dict[str, MarketQuote]:
+        """Return quotes for assets that are currently held on Trading 212.
+
+        ``trade_currencies`` maps asset keys to the currencies of their trades,
+        so a listing in another currency is not taken for the asset.
+        """
         if not assets:
             return {}
-        instruments = await self._async_get_instruments()
-        payload = await self._async_get_positions_payload()
+        # Metadata failures are handled inside and never raise. Both requests
+        # are awaited before a positions error is raised, so none is left
+        # running against the account's rate limit after the refresh ends.
+        instruments, payload = await asyncio.gather(
+            self._async_get_instruments(),
+            self._async_get_positions_payload(),
+            return_exceptions=True,
+        )
+        for result in (instruments, payload):
+            if isinstance(result, BaseException):
+                raise result
         positions = remember_currencies(
             parse_positions(payload, instruments),
             self._known_currencies,
@@ -1032,7 +1076,7 @@ class Trading212Client:
                     "its price will come from Yahoo Finance",
                     position.ticker,
                 )
-        return quotes_for_assets(assets, positions)
+        return quotes_for_assets(assets, positions, trade_currencies)
 
     async def async_validate(self) -> None:
         """Fail fast when the key pair is rejected or cannot read positions."""
@@ -1046,6 +1090,8 @@ class Trading212Client:
             and now - self._instruments_cache[0] < self._INSTRUMENTS_TTL_SECONDS
         ):
             return list(self._instruments_cache[1])
+        if self._instruments_retry_at is not None and now < self._instruments_retry_at:
+            return self._last_instruments()
 
         try:
             payload = await self._async_request("equity/metadata/instruments")
@@ -1061,11 +1107,8 @@ class Trading212Client:
             self._instruments_cache = (now, [])
             return []
         except MarketDataError as err:
-            _LOGGER.warning(
-                "Trading 212 instrument metadata unavailable; matching will use position payloads only: %s",
-                err,
-            )
-            return []
+            retry_after = err.retry_after if isinstance(err, Trading212RateLimitError) else None
+            return self._instruments_failed(err, retry_after)
 
         rows: list[Any]
         if isinstance(payload, list):
@@ -1081,8 +1124,38 @@ class Trading212Client:
             parsed = parse_instrument(raw)
             if parsed is not None:
                 instruments.append(parsed)
-        self._instruments_cache = (now, instruments)
+        if not any(instrument["currency"] for instrument in instruments):
+            # An account always has tradable instruments with currencies; an
+            # empty or unrecognised answer must not replace good metadata.
+            return self._instruments_failed(
+                MarketDataError("Trading 212 returned no instrument metadata"), None
+            )
+        self._instruments_cache = (time.monotonic(), instruments)
+        self._instruments_retry_at = None
         return list(instruments)
+
+    def _instruments_failed(
+        self,
+        err: MarketDataError,
+        retry_after: float | None,
+    ) -> list[dict[str, str]]:
+        """Back off from the metadata endpoint and fall back to the last metadata."""
+        # Measured from now, after the failed request, so a slow answer does
+        # not bring the next attempt forward.
+        self._instruments_retry_at = time.monotonic() + max(
+            self._INSTRUMENTS_RETRY_SECONDS, retry_after or 0.0
+        )
+        stale = self._last_instruments()
+        _LOGGER.warning(
+            "Trading 212 instrument metadata unavailable; %s: %s",
+            "keeping the last metadata" if stale else "matching will use position payloads only",
+            err,
+        )
+        return stale
+
+    def _last_instruments(self) -> list[dict[str, str]]:
+        """Return the last instrument metadata that loaded, however old."""
+        return list(self._instruments_cache[1]) if self._instruments_cache else []
 
     async def _async_get_positions_payload(self) -> Any:
         """Return the raw open-positions payload."""
@@ -1095,8 +1168,13 @@ class Trading212Client:
 
         try:
             payload = await self._async_request_positions()
-        except Trading212RateLimitError:
-            await asyncio.sleep(self._RATE_LIMIT_RETRY_SECONDS)
+        except Trading212RateLimitError as err:
+            wait = (
+                self._RATE_LIMIT_RETRY_SECONDS if err.retry_after is None else err.retry_after
+            )
+            if wait > self._RATE_LIMIT_MAX_WAIT_SECONDS:
+                raise
+            await asyncio.sleep(wait)
             payload = await self._async_request_positions()
 
         self._positions_cache = (time.monotonic(), payload)
@@ -1132,7 +1210,10 @@ class Trading212Client:
                         )
                     if response.status == 429:
                         raise Trading212RateLimitError(
-                            f"Trading 212 rate limit on endpoint '{endpoint}'"
+                            f"Trading 212 rate limit on endpoint '{endpoint}'",
+                            retry_after=_t212_retry_after(
+                                response.headers.get("x-ratelimit-reset")
+                            ),
                         )
                     if response.status == 401:
                         raise Trading212AuthError(
