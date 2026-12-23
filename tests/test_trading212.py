@@ -524,6 +524,22 @@ def test_day_stats_require_the_same_listing() -> None:
     assert not yahoo_listing_matches(_asset("ENI.MI"), _held("ENIm_EQ")[0].ticker)
 
 
+def test_bare_symbol_is_the_us_listing_on_yahoo() -> None:
+    """Yahoo is asked for AAPL for both AAPL and AAPL.US, so both get day stats."""
+    assert yahoo_listing_matches(_asset("AAPL"), "AAPL_US_EQ", "AAPL")
+    assert yahoo_listing_matches(_asset("AAPL.US"), "AAPL_US_EQ", "AAPL")
+    assert yahoo_listing_matches(_asset("AAPL", provider_symbol="t212:AAPL_US_EQ"), "AAPL_US_EQ", "AAPL")
+    for ticker in ("ASMLa_EQ", "ASML_DE_EQ", "ASMLl_EQ"):
+        assert not yahoo_listing_matches(_asset("ASML"), ticker, "ASML")
+    assert not yahoo_listing_matches(_asset("BRK.B"), "BRK_B_US_EQ", "BRK.B")
+
+
+def test_coin_fallback_quote_is_not_the_held_stock() -> None:
+    """Yahoo retries a stock it cannot price as SYMBOL-USD, which is a coin."""
+    for symbol in ("COMP", "COMP.US"):
+        assert not yahoo_listing_matches(_asset(symbol), "COMP_US_EQ", "COMP-USD")
+
+
 USD = frozenset({"USD"})
 EUR = frozenset({"EUR"})
 GBP = frozenset({"GBP"})

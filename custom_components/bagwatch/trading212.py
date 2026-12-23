@@ -406,15 +406,27 @@ def add_day_stats(quote: MarketQuote, reference: MarketQuote) -> MarketQuote | N
     )
 
 
-def yahoo_listing_matches(asset: AssetConfig, ticker: str) -> bool:
+def yahoo_listing_matches(
+    asset: AssetConfig,
+    ticker: str,
+    quoted_symbol: str | None = None,
+) -> bool:
     """True when the Yahoo symbol is this Trading 212 listing.
 
-    Only an exchange suffix that can be seen on the ticker counts. A bare
-    symbol lets Yahoo pick its own primary listing, which can be a different
-    exchange in the same currency (ASML in Amsterdam against a German
-    holding). The previous close must not be copied in that case.
+    Only an exchange suffix that can be seen on the ticker counts. Yahoo lists
+    US stocks without a suffix, so a bare symbol is the US listing: AAPL is
+    AAPL_US_EQ, and ASML is never a German or Amsterdam holding.
+
+    ``quoted_symbol`` is the symbol Yahoo answered for. When Yahoo has no price
+    for a bare symbol the client retries it as a coin (AAPL-USD), which is not
+    this listing.
     """
-    _, suffix = _split_symbol(_yahoo_query_symbol(asset))
+    if quoted_symbol and quoted_symbol.upper().endswith("-USD"):
+        return False
+    symbol = _yahoo_query_symbol(asset)
+    _, suffix = _split_symbol(symbol)
+    if suffix is None and "." not in symbol:
+        suffix = "US"
     if suffix is None or not _suffix_is_verifiable(suffix):
         return False
     return _ticker_matches_suffix(ticker, suffix)

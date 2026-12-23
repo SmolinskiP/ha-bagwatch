@@ -563,7 +563,7 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
                         and previous.exchange == "Trading 212"
                         and (
                             isinstance(yahoo_result, BaseException)
-                            or not yahoo_listing_matches(asset, previous.symbol)
+                            or not yahoo_listing_matches(asset, previous.symbol, yahoo_result.symbol)
                         )
                     ):
                         results.append(previous)
@@ -584,7 +584,7 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
                 results.append(held_quote)
                 continue
 
-            if not yahoo_listing_matches(asset, held_quote.symbol):
+            if not yahoo_listing_matches(asset, held_quote.symbol, yahoo_result.symbol):
                 _LOGGER.debug(
                     "Yahoo Finance quote for '%s' is not confirmed to be Trading 212 "
                     "listing %s; daily change left empty",
