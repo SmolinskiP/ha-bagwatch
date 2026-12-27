@@ -432,6 +432,15 @@ def yahoo_listing_matches(
     return _ticker_matches_suffix(ticker, suffix)
 
 
+def is_coin_fallback(asset: AssetConfig, quoted_symbol: str) -> bool:
+    """True when Yahoo answered for SYMBOL-USD although the asset is not that coin."""
+    return (
+        asset.asset_type != "crypto"
+        and quoted_symbol.upper().endswith("-USD")
+        and not _yahoo_query_symbol(asset).upper().endswith("-USD")
+    )
+
+
 def quotes_for_assets(
     assets: list[AssetConfig],
     positions: list[Trading212Position],

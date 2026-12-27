@@ -45,6 +45,7 @@ T212_SPEC.loader.exec_module(T212)
 AssetConfig = MODELS.AssetConfig
 add_day_stats = T212.add_day_stats
 explicit_trading212_ticker = T212.explicit_trading212_ticker
+is_coin_fallback = T212.is_coin_fallback
 match_position = T212.match_position
 parse_instrument = T212.parse_instrument
 parse_positions = T212.parse_positions
@@ -538,6 +539,17 @@ def test_coin_fallback_quote_is_not_the_held_stock() -> None:
     """Yahoo retries a stock it cannot price as SYMBOL-USD, which is a coin."""
     for symbol in ("COMP", "COMP.US"):
         assert not yahoo_listing_matches(_asset(symbol), "COMP_US_EQ", "COMP-USD")
+
+
+def test_coin_fallback_is_recognised_only_for_non_coin_assets() -> None:
+    """A stock's last quote is kept over the coin; an asset that is the coin is not affected."""
+    for symbol in ("COMP", "COMP.US"):
+        assert is_coin_fallback(_asset(symbol), "COMP-USD")
+        assert not is_coin_fallback(_asset(symbol), "COMP")
+    assert is_coin_fallback(_asset("COMP", provider_symbol="t212:COMP_US_EQ"), "COMP-USD")
+    assert not is_coin_fallback(_asset("COMP", asset_type="crypto"), "COMP-USD")
+    assert not is_coin_fallback(_asset("BTC-USD"), "BTC-USD")
+    assert not is_coin_fallback(_asset("BTC", provider_symbol="yf:BTC-USD"), "BTC-USD")
 
 
 USD = frozenset({"USD"})
