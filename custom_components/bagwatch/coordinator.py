@@ -65,6 +65,7 @@ from .provider import (
 from .trading212 import (
     add_day_stats,
     explicit_trading212_ticker,
+    is_coin_fallback,
     trade_currency_set,
     yahoo_listing_matches,
 )
@@ -469,8 +470,17 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
         previous_quotes = self._previous_quotes()
         quotes: dict[str, MarketQuote] = {}
         for asset, result in zip(assets, results, strict=True):
+            stale_quote = previous_quotes.get(asset.key)
+            if (
+                isinstance(result, MarketQuote)
+                and stale_quote is not None
+                and is_coin_fallback(asset, result.symbol)
+                and not is_coin_fallback(asset, stale_quote.symbol)
+            ):
+                result = MarketDataError(
+                    f"Yahoo Finance only has a price for the coin {result.symbol}"
+                )
             if isinstance(result, Exception):
-                stale_quote = previous_quotes.get(asset.key)
                 if stale_quote is not None:
                     _LOGGER.warning(
                         "Quote fetch failed for '%s', reusing the last known price so its "
@@ -563,7 +573,7 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
                         and previous.exchange == "Trading 212"
                         and (
                             isinstance(yahoo_result, BaseException)
-                            or not yahoo_listing_matches(asset, previous.symbol)
+                            or not yahoo_listing_matches(asset, previous.symbol, yahoo_result.symbol)
                         )
                     ):
                         results.append(previous)
@@ -584,7 +594,7 @@ class BagwatchCoordinator(DataUpdateCoordinator[PortfolioSnapshot]):
                 results.append(held_quote)
                 continue
 
-            if not yahoo_listing_matches(asset, held_quote.symbol):
+            if not yahoo_listing_matches(asset, held_quote.symbol, yahoo_result.symbol):
                 _LOGGER.debug(
                     "Yahoo Finance quote for '%s' is not confirmed to be Trading 212 "
                     "listing %s; daily change left empty",

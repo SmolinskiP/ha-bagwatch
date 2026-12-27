@@ -45,6 +45,7 @@ T212_SPEC.loader.exec_module(T212)
 AssetConfig = MODELS.AssetConfig
 add_day_stats = T212.add_day_stats
 explicit_trading212_ticker = T212.explicit_trading212_ticker
+is_coin_fallback = T212.is_coin_fallback
 match_position = T212.match_position
 parse_instrument = T212.parse_instrument
 parse_positions = T212.parse_positions
@@ -522,6 +523,33 @@ def test_day_stats_require_the_same_listing() -> None:
     assert not yahoo_listing_matches(_asset("ASML.AS"), german.ticker)
     assert yahoo_listing_matches(_asset("ASML", provider_symbol="yf:ASML.DE"), german.ticker)
     assert not yahoo_listing_matches(_asset("ENI.MI"), _held("ENIm_EQ")[0].ticker)
+
+
+def test_bare_symbol_is_the_us_listing_on_yahoo() -> None:
+    """Yahoo is asked for AAPL for both AAPL and AAPL.US, so both get day stats."""
+    assert yahoo_listing_matches(_asset("AAPL"), "AAPL_US_EQ", "AAPL")
+    assert yahoo_listing_matches(_asset("AAPL.US"), "AAPL_US_EQ", "AAPL")
+    assert yahoo_listing_matches(_asset("AAPL", provider_symbol="t212:AAPL_US_EQ"), "AAPL_US_EQ", "AAPL")
+    for ticker in ("ASMLa_EQ", "ASML_DE_EQ", "ASMLl_EQ"):
+        assert not yahoo_listing_matches(_asset("ASML"), ticker, "ASML")
+    assert not yahoo_listing_matches(_asset("BRK.B"), "BRK_B_US_EQ", "BRK.B")
+
+
+def test_coin_fallback_quote_is_not_the_held_stock() -> None:
+    """Yahoo retries a stock it cannot price as SYMBOL-USD, which is a coin."""
+    for symbol in ("COMP", "COMP.US"):
+        assert not yahoo_listing_matches(_asset(symbol), "COMP_US_EQ", "COMP-USD")
+
+
+def test_coin_fallback_is_recognised_only_for_non_coin_assets() -> None:
+    """A stock's last quote is kept over the coin; an asset that is the coin is not affected."""
+    for symbol in ("COMP", "COMP.US"):
+        assert is_coin_fallback(_asset(symbol), "COMP-USD")
+        assert not is_coin_fallback(_asset(symbol), "COMP")
+    assert is_coin_fallback(_asset("COMP", provider_symbol="t212:COMP_US_EQ"), "COMP-USD")
+    assert not is_coin_fallback(_asset("COMP", asset_type="crypto"), "COMP-USD")
+    assert not is_coin_fallback(_asset("BTC-USD"), "BTC-USD")
+    assert not is_coin_fallback(_asset("BTC", provider_symbol="yf:BTC-USD"), "BTC-USD")
 
 
 USD = frozenset({"USD"})
